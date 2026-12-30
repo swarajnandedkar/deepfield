@@ -1,13 +1,12 @@
 // One patch of sky through time: every dated image and observation, a blink comparator, and automatic change finding.
 import { h, fill, api, store, n, day, BANDS, swatch, img as thumb, ext, expo, failure, loading } from './dom.js';
-import { parseFits, resample, gridSky, linearise } from './wcs.js';
+import { resample, gridSky } from './wcs.js';
+import { N, NOW, SOURCES, SOURCE_NAMES, inWidth as fits, when, mid, short, famName, tell, inOn, fetchEpoch } from './epochs.js';
 import { study, normalise, sources, offset } from './changes.js';
 import { hms, dms } from './astro.js';
 import * as tags from './tags.js';
 
-const N = 400, WIDTHS = [[0.2, '12″'], [0.6, '36″'], [2, '2′'], [5, '5′'], [10, '10′'], [14, '14′'], [30, '30′'], [60, '1°']], NOW = new Date().getFullYear() + new Date().getMonth() / 12;
-const SOURCES = ['merged', 'plates', 'ps1', 'ptf', 'ztf', 'skymapper', 'hubble'];
-const LIMITS = { ps1: 20, ptf: 20, ztf: 20, skym: 10, hla: 6 };   // widest field, in arcminutes, each cutout service handles well
+const WIDTHS = [[0.2, '12″'], [0.6, '36″'], [2, '2′'], [5, '5′'], [10, '10′'], [14, '14′'], [30, '30′'], [60, '1°']];
 const EXAMPLES = [
   ['A supernova appears', 'SN 2023ixf in M 101', 210.9107, 54.3117, 10, 'red', 'ztf:2023/0122/392431/ztf_20230122392431_000792_zr_c07_o_q2_sciimg.fits', 'ztf:2023/0602/270313/ztf_20230602270313_001794_zr_c14_o_q1_sciimg.fits', 2023],
   ['A star on the move', 'Barnard’s Star', 269.4521, 4.66, 14, 'red', 'dss:poss1_red', ''], ['An echo of light', 'V838 Monocerotis', 106.017, -3.8474, 2, 'hst-f814w', '', ''], ['A supernova’s ring', 'SN 1987A', 83.8667, -69.2697, 0.2, 'hst-f502n', '', ''],
@@ -22,10 +21,6 @@ function paint(canvas, z, scale, colours) {
 }
 const stretch = (top, gain) => { const hi = Math.max(8, top * gain), k = Math.asinh(hi / 3); return (v) => Math.asinh(Math.max(0, v - 0.5) / 3) / k; };
 const both = (v) => 0.5 + Math.asinh(v / 5) / Math.asinh(40) / 2;
-const when = (e) => (e.date ? day(e.date) : `${e.from} to ${Math.min(e.to, Math.floor(NOW))}`), mid = (e) => (e.from + Math.min(e.to, NOW)) / 2, short = (e) => (e.date ? e.date.slice(0, 4) : `${e.from}–${String(e.to).slice(2)}`);
-const famName = (f, names) => names[f]?.[0] || (f.startsWith('hst-') ? `Hubble ${f.slice(4).toUpperCase()}` : f);
-// Two images from one year are told apart by day, otherwise by year.
-const sameYear = (a, b) => a.date && b.date && a.date.slice(0, 4) === b.date.slice(0, 4), tell = (e, o) => (sameYear(e, o) ? day(e.date).replace(/,? \d{4}$/, '') : short(e)), inOn = (e, o) => `${sameYear(e, o) ? 'on' : 'in'} ${tell(e, o)}`;
 const VERB = { new: 'Appeared', gone: 'Vanished', moved: 'Moved', brighter: 'Brightened', fainter: 'Faded' };
 
 export async function show(root, params) {
@@ -38,20 +33,12 @@ export async function show(root, params) {
     h('div', { class: 'ideas' }, EXAMPLES.map(([title, t, ra, dec, w, f, a, b, y]) => h('button', { title: t, onclick: () => go({ t, ra, dec, w, f, a, b, y: y || '' }) }, title))), head, h('div', { class: 'compare' }, h('div', null, bar, stage), found), strip, chart, recs));
   const go = (x) => { const p = { t: s.t.name, ra: s.t.ra, dec: s.t.dec, w: s.w, f: s.fam, a: s.a, b: s.b, y: s.y, ...x }; location.hash = `#/timeline?${new URLSearchParams(Object.entries(p).filter(([, v]) => v !== '' && v !== null && v !== undefined))}`; };
   const quiet = () => history.replaceState(null, '', `#/timeline?${new URLSearchParams(Object.entries({ t: s.t.name, ra: s.t.ra, dec: s.t.dec, w: s.w, f: s.fam, a: s.a, b: s.b, y: s.y }).filter(([, v]) => v))}`);
-  const get = (id) => list.find((e) => e.id === id), fov = () => s.w / 60, fam = () => list.filter((e) => e.family === s.fam && !e.none).sort((x, y) => mid(x) - mid(y)), inWidth = (e) => s.w <= (LIMITS[e.id.split(':')[0]] || 60);
+  const get = (id) => list.find((e) => e.id === id), fov = () => s.w / 60, fam = () => list.filter((e) => e.family === s.fam && !e.none).sort((x, y) => mid(x) - mid(y)), inWidth = (e) => fits(e, s.w);
 
   // ---------- Images ----------
   function load(e) {
     if (cache.has(e.id)) return cache.get(e.id);
-    const job = (async () => {
-      const r = await fetch(`/api/epochimage?${new URLSearchParams({ id: e.id, ra: s.t.ra, dec: s.t.dec, fov: fov(), ...(e.wcs ? { scale: (Math.abs(e.wcs.cd[0]) * 3600).toFixed(4) } : {}) })}`, { signal: ctl.signal });
-      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || `HTTP ${r.status}`);
-      if (/fits/.test(r.headers.get('content-type'))) { const im = parseFits(await r.arrayBuffer()); if (e.asinh) linearise(im); return { img: im, res: e.res, linear: !e.plate, merged: !!e.merged }; }
-      // A picture cutout: its geometry comes from the full image it was cut from.
-      const w = JSON.parse(r.headers.get('x-wcs') || 'null') || e.wcs, size = Number(r.headers.get('x-size')), bmp = await createImageBitmap(await r.blob()), c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0);
-      const px = g.getImageData(0, 0, c.width, c.height).data, data = new Float32Array(c.width * c.height); for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) data[(c.height - 1 - y) * c.width + x] = px[(y * c.width + x) * 4];
-      const f = size / c.width; return { img: { w: c.width, h: c.height, data, wcs: { crval: [s.t.ra, s.t.dec], crpix: [(c.width + 1) / 2, (c.height + 1) / 2], cd: w.cd.map((v) => v * f) } }, res: e.res, linear: false, picture: true };
-    })();
+    const job = fetchEpoch(e, { ra: s.t.ra, dec: s.t.dec, fov: fov() }, ctl.signal);
     cache.set(e.id, job); job.catch(() => cache.delete(e.id)); return job;
   }
   async function compare() {
@@ -155,7 +142,7 @@ export async function show(root, params) {
     // Start when every archive has answered, or sooner once the images asked for by name are in. One slow archive must not hold things up.
     let started = false; const go1 = () => { if (started || gone || signal.aborted) return; started = true; choose(); drawStrip(); drawChart(); compare(); }, have = () => want.every((id) => get(id)), first = () => { if (!waiting || (want.length === 2 && have())) go1(); };
     const year = Number(s.y) || 0; if (year) more({ id: want[1] || want[0] || 'ztf:', from: year, telescope: '' }, null).then(first);
-    for (const src of SOURCES) api('epochs', { source: src, ra, dec, fov: fov() }, signal).then((d) => { const seen = new Set(list.map((e) => e.id)); list.push(...d.items.filter((e) => !seen.has(e.id))); }, (e) => { if (e.name !== 'AbortError') missing.push({ ps1: 'Pan-STARRS', ptf: 'PTF', ztf: 'ZTF', plates: 'the plate archive', skymapper: 'SkyMapper', hubble: 'Hubble', merged: 'the survey list' }[src]); }).then(() => { if (signal.aborted || gone) return; waiting--; if (started) { drawStrip(); drawChart(); } first(); });
+    for (const src of SOURCES) api('epochs', { source: src, ra, dec, fov: fov() }, signal).then((d) => { const seen = new Set(list.map((e) => e.id)); list.push(...d.items.filter((e) => !seen.has(e.id))); }, (e) => { if (e.name !== 'AbortError') missing.push(SOURCE_NAMES[src]); }).then(() => { if (signal.aborted || gone) return; waiting--; if (started) { drawStrip(); drawChart(); } first(); });
     setTimeout(() => { if (list.length > 1 && have()) go1(); }, 12000); setTimeout(() => { if (list.length > 1) go1(); }, 26000);
     drawChart(); fill(recs); const archives = await api('archives').catch(() => []); recWait = archives.length; let due = 0;
     for (const a of archives) api('observe', { archive: a.id, ra, dec, r: Math.min(0.2, Math.max(0.005, fov() / 2)) }, signal).then((d) => records.push(...d.rows), () => {}).then(() => { if (signal.aborted || gone) return; recWait--; if (!due) due = setTimeout(() => { due = 0; if (!gone && !signal.aborted) { drawChart(); if (!recs.contains(document.activeElement)) drawRecords(); } }, 300); });

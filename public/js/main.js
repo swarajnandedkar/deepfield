@@ -4,8 +4,11 @@ const view = document.getElementById('view');
 const load = {
   sky: () => import('./sky.js'), missions: () => import('./missions.js'), frames: () => import('./frames.js'),
   gallery: () => import('./gallery.js'), exoplanets: () => import('./exoplanets.js'), sources: () => import('./sources.js'), alerts: () => import('./alerts.js'), timeline: () => import('./timeline.js'), query: () => import('./query.js'), planner: () => import('./planner.js'),
+  hunt: () => import('./hunt.js'), planets: () => import('./planets.js'), movers: () => import('./movers.js'), watch: () => import('./watch.js'), offline: () => import('./offline.js'),
 };
-const titles = { sky: 'Sky', missions: 'Missions', frames: 'Raw frames', gallery: 'Gallery', exoplanets: 'Exoplanets', sources: 'Sources', alerts: 'Alerts', timeline: 'Timeline', query: 'Query', planner: 'Planner' };
+const titles = { sky: 'Sky', missions: 'Missions', frames: 'Raw frames', gallery: 'Gallery', exoplanets: 'Exoplanets', sources: 'Sources', alerts: 'Alerts', timeline: 'Timeline', query: 'Query', planner: 'Planner', hunt: 'Hunt', planets: 'Planet hunt', movers: 'Moving objects', watch: 'Watch list', offline: 'Offline' };
+// Pages that live under another page's entry in the navigation.
+const UNDER = { planets: 'hunt', movers: 'hunt', watch: 'hunt' };
 let leave = null, current = null, turn = 0;
 
 export function parse() {
@@ -18,7 +21,7 @@ async function route() {
   leave?.(); leave = null; current = null;
   document.body.dataset.view = name;
   document.title = name === 'sky' ? 'Deepfield' : `${titles[name]} · Deepfield`;
-  for (const a of document.querySelectorAll('nav a')) { const on = a.hash === `#/${name}`; a.toggleAttribute('aria-current', on); if (on) a.parentNode.scrollLeft = a.offsetLeft - a.parentNode.offsetLeft - 60; }
+  for (const a of document.querySelectorAll('nav a')) { const on = a.hash === `#/${UNDER[name] || name}`; a.toggleAttribute('aria-current', on); if (on) a.parentNode.scrollLeft = a.offsetLeft - a.parentNode.offsetLeft - 60; }
   fill(view);
   try {
     const mod = await load[name]();
@@ -33,6 +36,8 @@ async function route() {
 }
 addEventListener('hashchange', route);
 route();
+// Offline support starts itself; the app works without it.
+import('./offline-boot.js').then((o) => o.boot?.()).catch(() => {});
 
 const live = document.getElementById('live');
 async function pulse() {
