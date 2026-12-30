@@ -1,10 +1,12 @@
 // Finds what differs between two aligned images of the same sky: things that appeared, vanished, moved, or changed brightness.
+// Also measures how bright one spot is through a stack of frames (the last section). Pure functions; nothing here touches the page.
 const median = (a) => { if (!a.length) return NaN; const s = Float64Array.from(a).sort(), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
 /** Rescale to "sigmas above the background", so plates, CCDs and radio maps can share one scale. */
 export function normalise(a) {
-  const s = []; for (let i = 0; i < a.length; i += 3) if (a[i] === a[i]) s.push(a[i]); if (s.length < 200) return null;
-  s.sort((x, y) => x - y); const q = (f) => s[Math.min(s.length - 1, Math.floor(f * s.length))], mid = q(0.5), noise = (mid - q(0.16)) || (q(0.84) - mid) || Math.abs(mid) * 1e-3 || 1, out = new Float32Array(a.length);
+  let s = []; for (let i = 0; i < a.length; i += 3) if (a[i] === a[i]) s.push(a[i]); if (s.length < 200) return null;
+  s = Float64Array.from(s).sort();   // a typed array sorts by value, several times faster than an array with a comparator
+  const q = (f) => s[Math.min(s.length - 1, Math.floor(f * s.length))], mid = q(0.5), noise = (mid - q(0.16)) || (q(0.84) - mid) || Math.abs(mid) * 1e-3 || 1, out = new Float32Array(a.length);
   for (let i = 0; i < a.length; i++) out[i] = (a[i] - mid) / noise;
   return { z: out, top: Math.max(12, (q(0.998) - mid) / noise), filled: s.length / Math.ceil(a.length / 3), mid, noise };
 }
@@ -93,8 +95,129 @@ export function study(a, b, { ra, dec, fov, N }, lay) {
   const scale = (fov * 3600) / N, wa = Math.max(1, a.res / scale), wb = Math.max(1, b.res / scale), A = normalise(lay(a.img, ra, dec, fov, N)); let B = normalise(lay(b.img, ra, dec, fov, N));
   if (!A || !B) return { A, B, empty: !A ? 'a' : 'b' };
   const o = offset(sources(A.z, N), sources(B.z, N)); if (o) B = normalise(lay(b.img, ra, dec, fov, N, [-o.dx, -o.dy])) || B;
-  const x = normalise(soften(A.z, N, wa, wb))?.z || A.z, y = normalise(soften(B.z, N, wb, wa))?.z || B.z, linear = a.linear && b.linear,
+  return { A, B, shift: o && { arcsec: Math.hypot(o.dx, o.dy) * scale, from: o.n }, ...pairUp(A.z, B.z, N, { wa, wb, linear: a.linear && b.linear, merged: a.merged || b.merged }) };
+}
+/**
+ * The comparison itself, for two grids that are already lined up (a the earlier). wa, wb: their sharpness in grid pixels.
+ * Both are brought to the same sharpness, searched for changes, put on one brightness scale and subtracted.
+ */
+export function pairUp(a, b, N, { wa = 1, wb = 1, linear, merged = false } = {}) {
+  const x = normalise(soften(a, N, wa, wb))?.z || a, y = normalise(soften(b, N, wb, wa))?.z || b,
     // Surveys stacked from many nights carry stacking flaws, so only flag what is unmistakable in them.
-    result = compare(x, y, N, { linear, strong: a.merged || b.merged ? 40 : 12 });
-  return { A, B, shift: o && { arcsec: Math.hypot(o.dx, o.dy) * scale, from: o.n }, linear, ...result, diff: difference(x, y, N, result.zero) };
+    result = compare(x, y, N, { linear, strong: merged ? 40 : 12 });
+  return { linear, ...result, diff: difference(x, y, N, result.zero) };
+}
+/** How strong the strongest candidate in a list is: its signal-to-noise ratio, or 0 for an empty list. */
+export const strongest = (items) => items.reduce((m, i) => Math.max(m, i.snr || 0), 0);
+
+// ---------- Brightness over time ----------
+
+/**
+ * Aperture photometry: the light inside a small circle around (x, y), less the local sky measured in a ring around it.
+ * z is a W by H image (H defaults to W). Returns { flux, n, sky, sd, peak } in the image's own units, or null where the circle or
+ * ring meets an edge or a hole. sd is the pixel scatter in the ring; peak the brightest pixel inside the circle, for spotting a burnt-out star.
+ */
+export function aperture(z, W, x, y, radius = 3.5, H = W) {
+  const X = Math.round(x), Y = Math.round(y), R = Math.ceil(radius) + 5, ring = []; let f = 0, n = 0, holes = 0, peak = -Infinity;
+  if (!(X >= R && Y >= R && X < W - R && Y < H - R)) return null;
+  for (let j = -R; j <= R; j++) for (let k = -R; k <= R; k++) {
+    // A pixel on the rim counts in part, so that the answer does not jump as the centre crosses a pixel boundary.
+    const d = Math.hypot(X + k - x, Y + j - y), v = z[(Y + j) * W + X + k], w = Math.max(0, Math.min(1, radius + 0.5 - d));
+    if (w > 0) { if (v !== v) holes += w; else { f += w * v; n += w; if (v > peak) peak = v; } } else if (d > radius + 2 && d <= R && v === v) ring.push(v);
+  }
+  if (holes > 1.5 || ring.length < 20) return null;
+  const sky = median(ring), sd = 1.4826 * median(ring.map((v) => Math.abs(v - sky)));
+  return sd > 0 ? { flux: f - sky * n, n, sky, sd, peak } : null;   // a ring of one constant value is a filled-in gap, not sky
+}
+/** The noise every measurement in an image carries: how much apertures laid on a lattice of places scatter. Null for a mostly blank image. */
+export function skyNoise(z, W, radius = 3.5, H = W) {
+  const step = Math.max(8, Math.round(Math.max(W, H) / 18)), fl = [], sd = [];
+  for (let y = step; y < H; y += step) for (let x = step; x < W; x += step) { const a = aperture(z, W, x, y, radius, H); if (a) { fl.push(a.flux); sd.push(a.sd); } }
+  if (fl.length < 12) return null; const m = median(fl);
+  return { flux: 1.4826 * median(fl.map((v) => Math.abs(v - m))) || 1e-9, sd: median(sd) };
+}
+/**
+ * How wide the light at (x, y) is: the widths along its short and long axes, from second moments of the pixels above a quarter of
+ * its peak. Returns { minor, major, peak } in pixels of the W by H image z, or null at an edge or a hole.
+ * No star can be narrower than the blur of the air and telescope; a cosmic-ray hit on the detector can, and usually is.
+ */
+export function widthAt(z, W, x, y, H = W) {
+  let X = Math.round(x), Y = Math.round(y), top = -Infinity; const R = 4, ring = [];
+  if (!(X >= R + 5 && Y >= R + 5 && X < W - R - 5 && Y < H - R - 5)) return null;
+  // Centre on the brightest pixel nearby, so that a position good to a pixel or two is good enough.
+  for (let j = -2; j <= 2; j++) for (let k = -2; k <= 2; k++) { const v = z[(Y + j) * W + X + k]; if (v > top) { top = v; x = X + k; y = Y + j; } } X = x; Y = y;
+  for (let j = -R - 3; j <= R + 3; j++) for (let k = -R - 3; k <= R + 3; k++) { const v = z[(Y + j) * W + X + k]; if (Math.max(Math.abs(j), Math.abs(k)) > R + 1 && v === v) ring.push(v); }
+  if (ring.length < 20 || !(top > -Infinity)) return null; const sky = median(ring), cut = (top - sky) * 0.25; if (!(cut > 0)) return null;
+  let m = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0; const lit = [];
+  for (let j = -R; j <= R; j++) for (let k = -R; k <= R; k++) { const v = z[(Y + j) * W + X + k] - sky; if (v !== v) return null; if (v >= cut) { lit.push([k, j, v]); m += v; sx += v * k; sy += v * j; } }
+  for (const [k, j, v] of lit) { xx += v * (k - sx / m) ** 2; yy += v * (j - sy / m) ** 2; xy += v * (k - sx / m) * (j - sy / m); }
+  // A pixel is a square, not a point: add its own width (1/12) so that one lit pixel does not measure as zero.
+  const a = xx / m + 1 / 12, b = yy / m + 1 / 12, c = xy / m, d = Math.hypot((a - b) / 2, c);
+  return { minor: Math.sqrt(Math.max(1 / 12, (a + b) / 2 - d)), major: Math.sqrt((a + b) / 2 + d), peak: top - sky };
+}
+/** The usual width of the stars at the given pixel positions: the median of widthAt over them, or null when fewer than three can be measured. */
+export function starWidth(z, W, places, H = W, sat = 0) {
+  const v = places.map(([x, y]) => widthAt(z, W, x, y, H)).filter((q) => q && !(sat > 0 && q.peak > 0.5 * sat)); if (v.length < 3) return null;
+  return { minor: median(v.map((q) => q.minor)), major: median(v.map((q) => q.major)), n: v.length };
+}
+/** True for light too sharp to have come through the telescope: much narrower than the frame's stars, or narrower and drawn out into a streak. */
+export const tooSharp = (w, star) => !!(w && star) && (w.minor < 0.6 * star.minor || (w.minor < 0.8 * star.minor && w.major > 2 * w.minor));
+const spread = (v) => { const m = median(v); return v.length >= 5 ? 1.4826 * median(v.map((x) => Math.abs(x - m))) : Math.sqrt(v.reduce((t, x) => t + (x - m) ** 2, 0) / Math.max(1, v.length - 1)); };
+const MAG = 2.5 / Math.LN10;   // one magnitude of error per unit of fractional error: 1.0857
+
+/**
+ * How bright one spot is in each of a stack of frames of the same sky: differential aperture photometry.
+ * N is the side of the common grid on which positions are given; spot is { x, y } on it.
+ * frames: [{ z, W, H, to, r, src, sky, zp, sat }], every part but z optional:
+ *   z   the frame's pixels, which must record true brightness (no plates, no processed pictures). Any linear scale will do.
+ *   W, H, to   its size, and a function from a grid position to its own pixel position, when z is the original image and not the grid
+ *              itself. Measuring on original pixels avoids the small brightness errors that resampling adds.
+ *   r   the aperture radius in the frame's own pixels (otherwise `radius`);  src   sources() of the frame on the common grid;
+ *   sky skyNoise() of z;  zp   the magnitude of one unit of flux, when a survey calibration is known;  sat   the pixel value at which the camera burns out.
+ *
+ * Each frame's scale (haze, exposure, seeing) is found from comparison stars that are measurable in every frame: the median over
+ * stars of each one's brightness against its own typical brightness. Stars that vary more than their noise explains are left out.
+ * Returns { points, stars, calibrated, used, few }. points[i]: { flux, err, snr, mag, magErr, limit, sat, gap, n } for frame i, where
+ * limit marks a frame in which the spot is not detected (mag is then the faintest it could have been and still been seen),
+ * sat a burnt-out measurement (the true brightness is higher), gap a frame that could not be measured at all.
+ * Magnitudes are real ones when any frame has zp, otherwise relative to the typical comparison star (0 = as bright as it).
+ */
+export function lightCurve(frames, N, spot, { radius = 3.5, detect = 3, maxStars = 40, floor = 0.01, memo = null } = {}) {
+  const look = (f, p) => { const [u, v] = f.to ? f.to(p.x, p.y) : [p.x, p.y]; return u === u ? aperture(f.z, f.W || N, u, v, f.r || radius, f.H || f.W || N) : null; };
+  // memo: a Map the caller keeps between calls on the same frames, so that choosing another spot does not measure every star again.
+  const measure = (f, p) => { if (!memo) return look(f, p); const k = `${frames.indexOf(f)}:${p.x.toFixed(2)},${p.y.toFixed(2)}`; if (!memo.has(k)) memo.set(k, look(f, p)); return memo.get(k); };
+  const sky = frames.map((f) => (f.sky !== undefined ? f.sky : skyNoise(f.z, f.W || N, f.r || radius, f.H || f.W || N))), live = frames.map((_, i) => i).filter((i) => sky[i]);
+  const none = () => ({ points: frames.map(() => ({ gap: true, n: 0 })), stars: [], calibrated: false, used: 0, few: true });
+  if (!live.length) return none();
+  // Candidates come from the frame that shows the most stars; the rest of the work decides which of them can be trusted.
+  let cat = []; for (const i of live) { const s = frames[i].src || (frames[i].to ? [] : sources(frames[i].z, N)); if (s.length > cat.length) cat = s; }
+  const apart = 2 * radius + 3, burnt = (f, a) => f.sat > 0 && a.peak > 0.75 * f.sat;   // detectors stop counting evenly some way short of their limit
+  const cand = cat.filter((s) => Math.hypot(s.x - spot.x, s.y - spot.y) > apart + 3 && !cat.some((t) => t !== s && t.flux > s.flux * 0.15 && Math.hypot(t.x - s.x, t.y - s.y) < apart)).slice(0, maxStars * 2);
+  const F = cand.map((s) => frames.map((f, i) => { const a = sky[i] && measure(f, s); return a && a.flux > 5 * sky[i].flux && !burnt(f, a) ? a.flux : NaN; }));
+  const seen = F.map((row) => live.filter((i) => row[i] === row[i]).length);
+  // "In all frames" when at least three stars manage it; a stack with gaps falls back to stars seen in most frames.
+  let pick = cand.map((_, k) => k).filter((k) => seen[k] === live.length); if (pick.length < 3) pick = cand.map((_, k) => k).filter((k) => seen[k] >= Math.max(2, live.length * 0.6));
+  pick = pick.slice(0, maxStars); if (pick.length < 2) return none();
+  const stars = pick.map((k) => ({ x: cand[k].x, y: cand[k].y, row: F[k], used: true, scatter: 0 })), c = frames.map(() => 1), on = (i) => stars.filter((s) => s.used && s.row[i] === s.row[i]);
+  const solve = () => { for (let it = 0; it < 4; it++) { for (const s of stars) s.m = median(live.filter((i) => s.row[i] === s.row[i]).map((i) => s.row[i] / c[i])); for (const i of live) { const u = on(i); if (u.length) c[i] = median(u.map((s) => s.row[i] / s.m)); } } };
+  const resid = (s, i) => -2.5 * Math.log10(s.row[i] / (c[i] * s.m));
+  for (let round = 0; round < 3; round++) {
+    solve();
+    for (const s of stars) { const at = live.filter((i) => s.row[i] === s.row[i]); s.scatter = spread(at.map((i) => resid(s, i))); s.expect = Math.hypot(median(at.map((i) => (MAG * sky[i].flux) / s.row[i])), floor); }
+    // A star "varies" when it wanders well beyond what its own noise explains, judged against how the others behave.
+    const u = stars.filter((s) => s.used), typical = Math.max(1, median(u.map((s) => s.scatter / s.expect))), bad = u.filter((s) => s.scatter > 0.03 && s.scatter / s.expect > 3 * typical).sort((p, q) => q.scatter / q.expect - p.scatter / p.expect).slice(0, Math.max(0, u.length - 3));
+    if (!bad.length || live.length < 3) break; for (const s of bad) s.used = false;
+  }
+  solve();
+  const first = live.find((i) => on(i).length) ?? live[0], k0 = c[first]; for (const i of live) c[i] /= k0; for (const s of stars) s.m *= k0;
+  const known = live.filter((i) => Number.isFinite(frames[i].zp) && on(i).length), calibrated = known.length > 0, zero = calibrated ? median(known.map((i) => frames[i].zp - 2.5 * Math.log10(c[i]))) : 2.5 * Math.log10(median(stars.filter((s) => s.used).map((s) => s.m)));
+  const points = frames.map((f, i) => {
+    const u = sky[i] ? on(i) : [], a = u.length >= 2 ? measure(f, spot) : null; if (!a) return { gap: true, n: u.length };
+    // What a well-lit star scatters by in this frame beyond its noise (flat-field error, mostly), judged from the brightest comparisons.
+    const lit = [...u].sort((p, q) => q.m - p.m).slice(0, Math.max(3, Math.ceil(u.length / 3))), sys = spread(lit.map((s) => resid(s, i))), zpErr = (1.2533 * spread(u.map((s) => resid(s, i)))) / Math.sqrt(u.length);
+    // Structured light around the spot (a spiral arm, say) makes its ring noisier than open sky; scale the error up to match.
+    const err = sky[i].flux * Math.max(1, a.sd / sky[i].sd), snr = a.flux / err, found = snr >= detect, flux = (found ? a.flux : detect * err) / c[i];
+    return { flux, err: err / c[i], snr, limit: !found, sat: found && burnt(f, a), mag: zero - 2.5 * Math.log10(flux), magErr: found ? Math.hypot(MAG / snr, sys, zpErr) : 0, n: u.length };
+  });
+  return { points, stars: stars.map((s) => ({ x: s.x, y: s.y, used: s.used, scatter: s.scatter, mag: zero - 2.5 * Math.log10(s.m) })), calibrated, used: stars.filter((s) => s.used).length, few: false };
 }
