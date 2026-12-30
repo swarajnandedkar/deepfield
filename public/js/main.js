@@ -3,9 +3,9 @@ import { h, fill, api, failure } from './dom.js';
 const view = document.getElementById('view');
 const load = {
   sky: () => import('./sky.js'), missions: () => import('./missions.js'), frames: () => import('./frames.js'),
-  gallery: () => import('./gallery.js'), exoplanets: () => import('./exoplanets.js'), sources: () => import('./sources.js'), alerts: () => import('./alerts.js'), query: () => import('./query.js'), planner: () => import('./planner.js'),
+  gallery: () => import('./gallery.js'), exoplanets: () => import('./exoplanets.js'), sources: () => import('./sources.js'), alerts: () => import('./alerts.js'), timeline: () => import('./timeline.js'), query: () => import('./query.js'), planner: () => import('./planner.js'),
 };
-const titles = { sky: 'Sky', missions: 'Missions', frames: 'Raw frames', gallery: 'Gallery', exoplanets: 'Exoplanets', sources: 'Sources', alerts: 'Alerts', query: 'Query', planner: 'Planner' };
+const titles = { sky: 'Sky', missions: 'Missions', frames: 'Raw frames', gallery: 'Gallery', exoplanets: 'Exoplanets', sources: 'Sources', alerts: 'Alerts', timeline: 'Timeline', query: 'Query', planner: 'Planner' };
 let leave = null, current = null, turn = 0;
 
 export function parse() {
