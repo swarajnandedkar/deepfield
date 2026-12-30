@@ -1,0 +1,13 @@
+{
+  "name": "deepfield",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Browse deep-space telescope and spacecraft data from NASA, ISRO, ESA, JAXA, ESO and CSA archives.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/unit.test.mjs test/workbench.test.mjs",
+    "test:live": "node --test test/live.test.mjs"
+  }
+}
