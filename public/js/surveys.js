@@ -36,5 +36,11 @@ export const RADIO_PLACES = [
 export const KINDS = { gal: 'Galaxies', clu: 'Galaxy clusters', neb: 'Nebulae', pn: 'Planetary nebulae', snr: 'Supernova remnants', psr: 'Pulsars', open: 'Open clusters', glob: 'Globular clusters' };
 export const KIND = { gal: 'Galaxy', clu: 'Galaxy cluster', neb: 'Nebula', pn: 'Planetary nebula', snr: 'Supernova remnant', psr: 'Pulsar', open: 'Open cluster', glob: 'Globular cluster' };
 
+// Without a connection the viewer is pointed at the copies the service worker keeps under /_maps (see /sw.js). Only the published pictures are
+// saved, never the measured values, so nothing may ask for FITS then: the viewer would paint one flat colour.
+let copies = false;
+export const useCopies = (on) => { copies = on; };
+/** Does this map show measured values, which need a scale, rather than a finished picture? */
+export const measured = (s) => Boolean(s?.fits) && !copies;
 /** Raw FITS tiles where the survey offers them, so bright sources are not clipped to white; the published picture otherwise. */
-export const layer = (A, s) => (s.fits ? A.imageHiPS(s.id, { imgFormat: 'fits', colormap: 'inferno', stretch: 'asinh' }) : s.id);
+export const layer = (A, s) => (copies ? `${location.origin}/_maps/${s.id}` : s.fits ? A.imageHiPS(s.id, { imgFormat: 'fits', colormap: 'inferno', stretch: 'asinh' }) : s.id);

@@ -1,1 +1,25 @@
 /* Offline copies. Colours and type come from the custom properties in /app.css. */
+.offgrid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr);gap:36px 40px;align-items:start}
+.offtop{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:stretch}
+.offcard{background:var(--pan);border-radius:8px;padding:14px 16px;display:grid;gap:8px;align-content:start}.offcard p{font-size:15px;color:#d6cfc0}.offcard p.dim{color:var(--dim)}.offcard p.warn,.offline .warn{color:#f0c9a0}
+.offcard meter,.offcard progress{width:100%;height:12px;display:block;appearance:none;-webkit-appearance:none;border:0;border-radius:6px;background:#332e28;overflow:hidden}
+.offcard meter::-webkit-meter-inner-element{display:block}.offcard meter::-webkit-meter-bar{height:12px;border:0;border-radius:6px;background:#332e28}.offcard meter::-webkit-meter-optimum-value{background:#c99a6c}.offcard meter::-moz-meter-bar{background:#c99a6c}
+.offcard progress::-webkit-progress-bar{background:#332e28}.offcard progress::-webkit-progress-value{background:var(--hot)}.offcard progress::-moz-progress-bar{background:var(--hot)}
+.switch{min-height:40px;font-size:17px;color:var(--ink);cursor:pointer}.switch input{width:22px;height:22px}
+.offline .chk{min-height:40px;align-items:center}.offline .chk input{flex:none}
+.grow2{flex:1 1 220px}.offline .find{margin-top:0}.offline .find input,.offline .find select{width:100%;color:var(--ink)}.offline .find label{flex:1 1 200px}.offline .find .grow2{flex:2 1 220px}.offline .find input{max-width:none}
+.offplace{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline}.offplace b{font-size:20px;font-weight:600}
+.offkind{border:0;margin:0;padding:0;min-inline-size:0}.offkind legend{display:flex;gap:9px;align-items:center;font-size:15px;font-weight:600;padding:0 0 4px}.offkind ul{border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));column-gap:28px}
+.offkind label{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:48px;padding:5px 0;border-bottom:1px solid #26221d;cursor:pointer}.offkind label:hover{background:var(--pan)}
+.offkind label>span{display:grid;line-height:1.3}.offkind input{accent-color:var(--hot);width:18px;height:18px;margin:0}.offkind b{font-weight:600}.offkind .num{font-size:15px;justify-items:end}.offkind .num small{white-space:normal;max-width:130px}
+.offkind .off label{cursor:default;color:var(--dim)}.offkind .off label:hover{background:none}.offkind .off .num{color:var(--dim)}
+.offfoot{position:sticky;bottom:0;z-index:4;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;background:#000;border-top:1px solid var(--line);padding:12px 0}.offfoot p{flex:1 1 200px}.offfoot .btn{min-height:44px}
+.offjobs{display:grid}.offjobs li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:4px 16px;padding:8px 0;border-top:1px solid #332e28;font-size:15px}.offjobs li>span{display:grid;line-height:1.35;align-content:start}.offjobs .offstate b{font-weight:600}.offjobs .offstate span{color:#d6cfc0;font-size:14px}.offjobs .wait .offstate b,.offjobs .none .offstate b{color:var(--dim)}.offjobs .saved .offstate b{color:#a9e6c2}.offjobs .part .offstate b,.offjobs .silent .offstate b,.offjobs .full .offstate b,.offjobs .stopped .offstate b{color:#f0c9a0}
+.offmap{border-top:1px solid var(--line);padding:12px 0 4px;display:grid;gap:4px}.offmap h3{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 9px}.offmap h3 .sw{align-self:center}.offmap h3 small{font-weight:400}.offmap .split>.row{align-items:center;gap:8px 12px}
+.offmap li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 16px;padding:6px 0 6px 19px;border-top:1px solid #26221d}.offmap li>span:first-child{display:grid;line-height:1.35;flex:1 1 180px}
+.offnow{display:inline-flex;align-items:center;gap:8px;min-height:40px;font-size:14px;color:#f0c9a0;text-decoration:none;white-space:nowrap}.offnow::before{content:"";width:8px;height:8px;border-radius:50%;border:2px solid currentColor}
+/* On the Sky page: what is being shown while there is no connection */
+.copy{margin-top:10px;width:fit-content;max-width:min(560px,100%);background:#000d;border-left:3px solid #f0c9a0;border-radius:0 6px 6px 0;padding:8px 12px;font-size:15px;line-height:1.4;display:flex;flex-wrap:wrap;gap:2px 14px;align-items:center}.copy:empty{display:none}.copy button,.copy a{min-height:40px;display:inline-flex;align-items:center;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:1000px){.offgrid{grid-template-columns:minmax(0,1fr)}.offtop{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:900px){.offnow{margin-left:auto}.live:not([hidden])~.offnow{margin-left:0}.copy{font-size:14px;padding:6px 10px;margin-top:6px}}
+@media(max-width:480px){.offjobs li{grid-template-columns:minmax(0,1fr)}}
