@@ -64,8 +64,8 @@ export const bestAt = (maps, ra, dec) => Object.entries(maps).map(([id, x]) => (
 
 /** Show in the header, on every page, that answers come from saved copies. */
 async function badge() {
-  const { why } = navigator.onLine === false ? { why: 'device' } : (await manifest()).offline ? { why: 'switch' } : { why: null }, old = document.getElementById('offnow');
-  old?.remove(); if (why) document.querySelector('.bar')?.append(h('a', { id: 'offnow', class: 'offnow', href: '#/offline' }, why === 'switch' ? 'Working offline' : 'No connection'));
+  const why = (await manifest()).offline ? 'switch' : navigator.onLine === false ? 'device' : (await tell('state', 800))?.away === 'failed' ? 'server' : null;
+  document.getElementById('offnow')?.remove(); if (why) document.querySelector('.bar')?.append(h('a', { id: 'offnow', class: 'offnow', href: '#/offline' }, why === 'switch' ? 'Working offline' : 'No connection'));
 }
 // Runs once when the app starts. The app works without any of this.
 export function boot() {

@@ -137,5 +137,5 @@ export function mount({ A, al, say, blank, only = () => null }) {
   };
   const off = tags.onChange(drawMine);
   label(); drawMine(); if (s.grid) grid(); if (s.gmrt) sources(); show();
-  return { panel, readout, buttons, measuring: () => s.measure, point, hit, setExtra: (list) => { extra = list; }, based: (m) => { map.base = m; look.base = { ...(measured(m) ? raw : plain) }; if (!panel.hidden) draw(); autoscale('base'); }, overlay: setOver, leave() { gone = true; clearTimeout(timer); off(); } };
+  return { panel, readout, buttons, moved, measuring: () => s.measure, point, hit, setExtra: (list) => { extra = list; }, based: (m) => { map.base = m; look.base = { ...(measured(m) ? raw : plain) }; if (!panel.hidden) draw(); autoscale('base'); }, overlay: setOver, leave() { gone = true; clearTimeout(timer); off(); } };
 }

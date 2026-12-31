@@ -57,8 +57,9 @@ export async function show(root, params) {
     if (!off && s && RADIO_STOPS.some((x) => x.id === s) !== STOPS.some((x) => x.id === s)) setRadio(RADIO_STOPS.some((x) => x.id === s), false);
     if (s && s !== st.survey.id) tune(lookup(s) || registry?.find((x) => x.id === s) || { id: s, name: s.split('/').slice(2).join(' '), agency: s.split('/')[0], range: '', custom: true }, false);
     else patchy();
-    title(t); note();
-    if (al) { al.gotoRaDec(t.ra, t.dec); al.setFoV(t.fov); mark(); }
+    title(t);
+    if (al) { al.gotoRaDec(t.ra, t.dec); al.setFoV(t.fov); mark(); tools?.moved(); }   // the viewer reports only moves made by hand
+    note();
     if (by && archives.some((a) => a.id === by)) { st.mode = 'by'; st.by = by; return recent(true); }
     if (moved) { st.fresh = false; chosen = null; }
     if (p.has('plot')) plotted();
@@ -144,8 +145,8 @@ export async function show(root, params) {
     if (!x) text = `${lead}No sky maps are saved in this browser, so the sky stays dark. Labels and your tags still work.`;
     else {
       // The viewer asks for finer tiles as you zoom in; past what is saved it silently enlarges the coarse ones, so say so.
-      const got = heldAt(x, ra, dec), need = Math.min(x.order, Math.ceil(Math.log2((58.63 * stage.clientWidth) / (512 * fov)))), short = got.level === null || need > got.depth;
-      text = `${lead}This is your saved copy of ${x.name}, from ${day(got.area?.at || x.overview?.at || x.areas[0]?.at)}.${!short ? '' : got.level === 'area' ? ' You have zoomed in past the detail that was saved.' : got.level === 'overview' ? ' Only the overview is saved here.' : ' This part of the sky is not saved.'}`;
+      const got = heldAt(x, ra, dec), need = Math.min(x.order, Math.ceil(Math.log2((58.63 * stage.clientWidth) / (512 * fov)))), short = got.level === null || need > got.depth, edge = got.level === 'area' && fov / 2 > got.area.radius && need > (x.overview?.depth ?? -1);
+      text = `${lead}This is your saved copy of ${x.name}, from ${day(got.area?.at || x.overview?.at || x.areas[0]?.at)}.${!short ? (edge ? (x.overview ? ' Around the saved place you see the overview.' : ' Around the saved place nothing is saved.') : '') : got.level === 'area' ? ' You have zoomed in past the detail that was saved.' : got.level === 'overview' ? ' Only the overview is saved here.' : ' This part of the sky is not saved.'}`;
       if (short && got.level !== 'area') go = x.areas.filter((a) => a.radius < 180 && a.depth >= 0).sort((a, b) => separation(a, { ra, dec }) - separation(b, { ra, dec }))[0] || null;
     }
     if (told === text + go?.name) return; told = text + go?.name;   // screen readers should hear it once, not at every move
@@ -280,7 +281,7 @@ export async function show(root, params) {
     h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'sa', checked: st.all, onchange: (e) => { st.all = e.target.checked; draw(); } }), 'Outline all on the sky'),
     st.agency === 'ISRO' || (!here && st.by === 'astrosat') ? h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'sm', checked: !!moc, onchange: (e) => coverage(e.target.checked) }), 'Show every AstroSat field') : null);
     const g = got.get(st.by), a = archives.find((x) => x.id === st.by), capped = here && [...got].filter(([id, x]) => x.capped && (!st.agency || archives.find((y) => y.id === id).agency === st.agency)).map(([id]) => archives.find((y) => y.id === id).name);
-    const status = here ? h('p', { class: 'dim', role: 'status' }, waiting ? `${n(rows.length)} so far, ${waiting} ${waiting === 1 ? 'archive' : 'archives'} still answering` : ((k) => `${n(rows.length)} ${rows.length === 1 ? 'record' : 'records'} from ${k} ${k === 1 ? 'archive' : 'archives'}`)(new Set(rows.map((r) => r.archive)).size))
+    const status = off && !rows.length && !waiting ? null : here ? h('p', { class: 'dim', role: 'status' }, waiting ? `${n(rows.length)} so far, ${waiting} ${waiting === 1 ? 'archive' : 'archives'} still answering` : ((k) => `${n(rows.length)} ${rows.length === 1 ? 'record' : 'records'} from ${k} ${k === 1 ? 'archive' : 'archives'}`)(new Set(rows.map((r) => r.archive)).size))
       : h('p', { class: 'dim', role: 'status' }, g?.wait ? 'Asking the archive…' : st.by === 'astrosat' ? `${n(rows.length)} sky fields imaged by AstroSat, richest first` : `${n(rows.length)} ${g?.dated ? 'recent observations' : 'observations'}, via ${a?.via}`);
     const list = h('div', { class: 'list' }, rows.slice(0, shown).map(item), rows.length > shown && h('button', { class: 'btn wide', onclick: () => { shown += 100; draw(); } }, 'Show more'),
       !here && g && !g.wait && !g.end && !g.error && rows.length > 0 && h('button', { class: 'btn wide', onclick: () => recent(false) }, 'Load more'),
@@ -288,7 +289,7 @@ export async function show(root, params) {
       !rows.length && waiting > 0 && loading(here ? 'Asking 19 archives…' : 'Asking the archive…'),
       st.agency === 'ISRO' && here && !waiting && !rows.length && h('button', { class: 'btn wide', onclick: () => { st.mode = 'by'; st.by = 'astrosat'; st.agency = ''; recent(true); } }, 'See where AstroSat has looked'),
       !waiting && capped?.length > 0 && rows.length <= shown && h('p', { class: 'dim pad' }, `Only the first results are shown for ${capped.join(', ')}. Narrow the radius to see the rest.`),
-      off && failed.length > 0 && !waiting && h('p', { class: 'dim pad' }, `${rows.length ? 'These are answers saved earlier. ' : ''}${n(failed.length)} of ${n(got.size)} archives could not be asked, because there is no connection.`),
+      off && failed.length > 0 && !waiting && h('p', { class: 'dim pad' }, rows.length ? `These are answers saved earlier. ${n(failed.length)} of ${n(got.size)} archives could not be asked, because there is no connection.` : 'Without a connection the archives cannot be searched.'),
       !off && failed.map(([id, x]) => h('p', { class: 'dim pad' }, `${archives.find((y) => y.id === id)?.name}: ${x.error}. `, h('button', { class: 'link', onclick: () => (here ? retry(id) : recent(!g.rows.length)) }, 'Try again'))));
     fill(panel, modes(), agencyRow, tools, status, list);
     list.scrollTop = scroll;

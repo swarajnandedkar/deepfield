@@ -12,22 +12,22 @@ export const MOST = { files: 1500, bytes: 300e6 };
 const WHOLE = 180;   // a radius that covers the whole sky
 
 // ---------- Sums ----------
-/** The deepest order of the low-detail copy of the whole sky: 0 and 1, or the map's first order if it starts deeper. */
-const wideOrder = (t) => Math.max(1, t.min);
+// The low-detail copy of the whole sky is one preview file and every tile at orders 0 and 1. Maps that start deeper have only the preview, which the viewer can show by itself.
+const LOW = 1;
 const typical = (t, o) => t.mean[o - t.min] ?? t.mean.at(-1) ?? 0;
 /**
  * What saving would take. t: the map's entry from /api/offlinemaps; has: its entry in the list of saved maps, if any.
  * Returns files and bytes still to fetch, the order it reaches, and how many steps that is short of the finest.
  */
 export function estimate(t, { ra, dec, radius, detail = 0, overview = false }, has = null) {
-  const top = Math.max(t.min, t.order - detail), wide = wideOrder(t), old = radius > 0 && (has?.areas || []).find((a) => !a.partial && same(a, { ra, dec, radius }) && a.want >= top);
+  const top = Math.max(t.min, t.order - detail), old = radius > 0 && (has?.areas || []).find((a) => !a.partial && same(a, { ra, dec, radius }) && a.want >= top);
   let files = 0, bytes = 0, depth = -1, all = 0, sum = 0;
   if (overview && !(has?.overview && !has.overview.partial)) { files += t.over[0]; bytes += t.over[1]; }
   if (radius > 0) for (let o = t.min; o <= top; o++) {
     const count = tileCount(radius, o), tiles = count > 3000 ? count : tilesFor(ra, dec, radius, o, t.frame).length;
     if (o > t.min && (all + tiles > MOST.files || sum + tiles * typical(t, o) > MOST.bytes)) break;
     depth = o; all += tiles; sum += tiles * typical(t, o);
-    if (!old && !(o <= wide && (overview || has?.overview))) { files += tiles; bytes += tiles * typical(t, o); }   // the overview already holds the coarsest orders
+    if (!old && !(o <= LOW && (overview || has?.overview))) { files += tiles; bytes += tiles * typical(t, o); }   // the overview already holds the coarsest orders
   }
   return { files, bytes, depth, short: radius > 0 ? t.order - depth : 0 };
 }
@@ -37,7 +37,7 @@ export function needed(map, file) {
   if (['properties', 'record.json', 'Moc.fits'].includes(file)) return true;
   if (file.startsWith('Norder3/Allsky')) return Boolean(map.overview);
   const [, o, p] = file.match(/^Norder(\d+)\/Dir\d+\/Npix(\d+)\./) || []; if (!o) return false;
-  return Boolean(map.overview && +o <= Math.max(1, map.min)) || map.areas.some((a) => +o <= a.want && tileIn(+p, a.ra, a.dec, a.radius, +o, map.frame));
+  return Boolean(map.overview && +o <= LOW) || map.areas.some((a) => +o <= a.want && tileIn(+p, a.ra, a.dec, a.radius, +o, map.frame));
 }
 export const megabytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e7 ? `${Math.round(b / 1e6)} MB` : b >= 1e5 ? `${(b / 1e6).toFixed(1)} MB` : b > 0 ? 'under 0.1 MB' : '0 MB');
 export const sharpness = (short) => (short <= 0 ? 'finest detail' : short === 1 ? 'half the finest sharpness' : short === 2 ? 'a quarter of the finest sharpness' : `1/${2 ** short} of the finest sharpness`);
@@ -88,16 +88,16 @@ export async function saveMap(id, want, ctl) {
   const have = new Map(), keys = await cache.keys(), old = await cache.matchAll();
   // Files from an older version of the map do not count as held, so they are fetched again.
   keys.forEach((k, i) => { if ((old[i].headers.get('x-deepfield-release') || '') === (d.release || '')) have.set(decodeURIComponent(new URL(k.url).pathname).slice(root.length), +old[i].headers.get('content-length') || 0); });
-  const before = want.area && (await manifest()).maps[id]?.areas.find((a) => same(a, want.area) && !a.partial), low = Math.max(1, d.min);
+  const before = (want.area && (await manifest()).maps[id]?.areas.find((a) => same(a, want.area))) || null;
   // Asking for less detail than is already saved here must not throw the finer tiles away.
-  const top = want.area ? Math.min(d.order, Math.max(d.min, d.order - (want.area.detail || 0), before?.want ?? 0)) : -1, area = want.area && { name: want.area.name, ra: want.area.ra, dec: want.area.dec, radius: want.area.radius, depth: -1, want: top, bytes: 0, at: new Date().toISOString(), partial: true };
+  const top = want.area ? Math.min(d.order, Math.max(d.min, d.order - (want.area.detail || 0), before && !before.partial ? before.want : 0)) : -1, area = want.area && { name: want.area.name, ra: want.area.ra, dec: want.area.dec, radius: want.area.radius, depth: before?.depth ?? -1, want: top, bytes: before?.bytes || 0, at: new Date().toISOString(), partial: true };
   // List the map before its first file arrives, so that whatever is stored can be seen and removed even if the tab closes half-way.
   await change((m) => {
     const x = m.maps[id] ||= { overview: null, areas: [], files: 0, bytes: 0 }; Object.assign(x, want.label, { frame: d.frame, order: d.order, min: d.min, bases: d.bases, ext: d.ext, release: d.release });
     if (want.overview && !x.overview) x.overview = { depth: -1, at: new Date().toISOString(), partial: true, bytes: 0 };
     if (area) { x.areas = x.areas.filter((a) => !same(a, area)); x.areas.push(area); }
   });
-  let done = 0, fetched = 0, failed = 0, stored = 0, total = 1 + (want.overview ? 1 + tileCount(WHOLE, low) : 0) + (area ? Array.from({ length: top - d.min + 1 }, (_, i) => tileCount(area.radius, d.min + i)).reduce((a, b) => (a + b > MOST.files ? a : a + b), 0) : 0), full = false, dead = false;
+  let done = 0, fetched = 0, failed = 0, stored = 0, total = 1 + (want.overview ? 61 : 0) + (area ? Array.from({ length: top - d.min + 1 }, (_, i) => tileCount(area.radius, d.min + i)).reduce((a, b) => (a + b > MOST.files ? a : a + b), 0) : 0), full = false, dead = false;
   const spare = d.bases.filter((b) => b !== d.base)[0] || d.base;
   /** Fetch and store one file unless it is held. Returns its size, 0 if the archive has no such file, or null if it could not be had. */
   async function file(f) {
@@ -108,7 +108,7 @@ export async function saveMap(id, want, ctl) {
       if (r.status === 404) size = 0;
       else if (r.ok && await genuine(r.body, ext)) { await put(f, r.body, r.type || TYPE[ext]); size = r.body.size; have.set(f, size); fetched += size; stored++; }
     } catch (e) { signal.throwIfAborted(); if (e.name === 'QuotaExceededError') full = true; else if (!go) await new Promise((ok) => { setTimeout(ok, 800); }); }
-    if (size === null) { failed++; if (!stored && failed >= 8) dead = true; }
+    if (size === null) { failed++; if (!full && !stored && failed >= 8) dead = true; }
     done++; ctl.progress(Math.min(done, total), total, fetched); return size;
   }
   /** One layer of tiles. Returns the ones the archive has. */
@@ -123,36 +123,40 @@ export async function saveMap(id, want, ctl) {
     await put('properties', d.props, 'text/plain'); await put('record.json', d.record, 'application/json'); await file('Moc.fits');
     if (want.overview) {
       const missed = failed; wideBytes += await file(`Norder3/Allsky.${d.ext}`) || 0;
-      for (let o = d.min; o <= low; o++) wideBytes += (await layerOf(o, tilesFor(0, 0, WHOLE, o))).bytes;
+      for (let o = d.min; o <= LOW; o++) wideBytes += (await layerOf(o, tilesFor(0, 0, WHOLE, o))).bytes;
       wideDone = failed === missed && !full;
     }
     if (area) {
-      let there = null, files = 0;
+      let there = null, files = 0; area.depth = -1; area.bytes = 0;
       for (let o = d.min; o <= top; o++) {
         // Where the archive has no tile, it has none deeper down either. That spares thousands of requests on maps made of small patches.
-        const list = there ? tilesUnder(there, area.ra, area.dec, area.radius, o, d.frame) : tilesFor(area.ra, area.dec, area.radius, o, d.frame), each = files ? area.bytes / files : 0;
+        // It holds from order 3 on: some maps leave out orders 0 to 2, which are optional, without saying so.
+        const list = there && (o > 3 || there.length) ? tilesUnder(there, area.ra, area.dec, area.radius, o, d.frame) : tilesFor(area.ra, area.dec, area.radius, o, d.frame), each = files ? area.bytes / files : 0;
         if (o > d.min && (files + list.length > MOST.files || area.bytes + list.length * each > MOST.bytes)) { short = true; area.want = o - 1; break; }
         const missed = failed, got = await layerOf(o, list); there = got.there; files += there.length; area.bytes += got.bytes;
         if (failed > missed || full) break;
-        if (!there.length) { none = true; break; }
+        if (!there.length && (o >= 3 || o === top)) { none = true; break; }
         area.depth = o;
       }
     }
-  } catch (e) { stopped = e.state ? e : e.name === 'QuotaExceededError' ? (full = true, null) : signal.aborted ? new Trouble('stopped', 'Stopped. What had arrived is kept.') : e; }
-  const whole = !stopped && !full;
+  } catch (e) { stopped = e.state ? e : e.name === 'QuotaExceededError' ? (full = true, null) : signal.aborted ? new Trouble('stopped', 'What had arrived is kept.') : e; }
+  const whole = !stopped && !full, some = [...have].some(([f, size]) => size && f.startsWith('Norder'));   // did any picture arrive, now or before?
   await change(async (m) => {
     const x = m.maps[id]; if (!x) return;
-    if (want.overview && x.overview && (wideDone || x.overview.partial)) x.overview = { depth: wideDone ? low : -1, at: new Date().toISOString(), bytes: wideBytes, ...(wideDone ? {} : { partial: true }) };
-    if (area) { x.areas = x.areas.filter((a) => !same(a, area)); if (whole && area.depth === area.want) delete area.partial; if (!none && (area.bytes || stored)) x.areas.push(area); }
+    if (want.overview && x.overview && (wideDone || x.overview.partial)) x.overview = { depth: wideDone ? LOW : -1, at: new Date().toISOString(), bytes: wideBytes, ...(wideDone ? {} : { partial: true }) };
+    if (!some) x.overview = null;
+    if (area) { x.areas = x.areas.filter((a) => !same(a, area)); if (whole && area.depth === area.want) delete area.partial;
+      // A second save that failed early must not cost anyone what the first one had stored.
+      if (before && !none && area.depth < before.depth) x.areas.push(before); else if (!none && some) x.areas.push(area); }
     await tidy(m, id);
   });
   if (stopped && !stopped.state) throw stopped;
-  if (stopped) return { state: stopped.state, message: stopped.message, bytes: fetched };
-  if (full) return { state: 'full', message: `This browser has no more room. ${n(stored)} files were saved before it ran out.`, bytes: fetched };
-  if (failed) return { state: 'part', message: `Partly saved: ${n(failed)} of ${n(done)} files did not arrive.`, bytes: fetched };
-  if (none) return { state: 'none', message: want.overview ? 'No data at this place. Its overview is saved.' : 'No data at this place, so nothing was saved.', bytes: fetched };
+  if (stopped) return { state: stopped.state, message: stopped.state === 'stopped' && !some ? 'Nothing had arrived yet.' : stopped.message, bytes: fetched };
+  if (full) return { state: 'full', message: `${n(stored)} files were saved before the browser ran out of room.`, bytes: fetched };
+  if (failed) return { state: 'part', message: `${n(failed)} of ${n(done)} files did not arrive.`, bytes: fetched };
+  if (none) return { state: 'none', message: want.overview ? 'This map has nothing at this place. Its overview is saved.' : 'This map has nothing at this place, so nothing was saved.', bytes: fetched };
   const left = area ? d.order - area.depth : 0;
-  return { state: 'saved', message: `Saved, ${stored ? `${megabytes(fetched)} in ${n(stored)} files` : 'everything was already here'}${short || left ? `, at ${sharpness(left)}` : ''}.`, bytes: fetched };
+  return { state: 'saved', message: `${stored ? `${megabytes(fetched)} in ${n(stored)} files` : 'Everything was already here'}${short || left ? `, at ${sharpness(left)}` : ''}.`, bytes: fetched };
 }
 /** Delete files that nothing in the list needs, count what is left, and drop the map if that is nothing. */
 async function tidy(m, id) {
@@ -237,7 +241,7 @@ export async function show(root, params) {
   function row(t) {
     const c = named(t.id), e = cost(t), big = tooBig(t), full = e.files === 0 && Boolean(entry(t.id)), off = !usable(t) || big || full, size = !t.mean.length ? (t.open ? 'Size not known' : 'Its server is not answering') : st.radius < WHOLE && here?.[t.id] === false ? 'No data here' : big ? `Too large, about ${megabytes(12 * 4 ** t.order * t.mean.at(-1) * t.sky)}` : full ? 'Saved' : `${t.sky < 0.2 && st.radius < WHOLE ? 'up to ' : ''}${megabytes(e.bytes)}`;
     return h('li', { class: off ? 'off' : null }, h('label', null, h('input', { type: 'checkbox', id: `off-${t.id.replace(/\W+/g, '-')}`, checked: st.picked.has(t.id) && !off, disabled: off || Boolean(run), onchange: (x) => { x.target.checked ? st.picked.add(t.id) : st.picked.delete(t.id); drawFoot(); } }),
-      h('span', null, h('b', null, c.name), h('small', null, [c.agency, c.range].filter(Boolean).join(', '))), h('span', { class: 'num' }, size, !off && !full && e.short > 0 && h('small', null, sharpness(e.short)))));
+      h('span', null, h('b', null, c.name), h('small', null, [c.agency, c.range].filter(Boolean).join(', '))), h('span', { class: 'num' }, size, !off && !full && e.short > 0 && t.sky >= 0.2 && h('small', null, sharpness(e.short)))));
   }
   const foot = h('div', { class: 'offfoot' });
   function drawFoot() {
@@ -263,7 +267,7 @@ export async function show(root, params) {
       h('div', { class: 'split' }, h('h3', null, 'Maps'), h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', id: 'offall', disabled: Boolean(run), onclick: () => { st.picked = new Set(all.map((t) => t.id)); drawForm(); } }, `Tick all ${n(all.length)}`), h('button', { class: 'btn', type: 'button', id: 'offnone', disabled: Boolean(run) || !st.picked.size, onclick: () => { st.picked.clear(); drawForm(); } }, 'Untick all'))),
       KINDS.map(([k, t]) => { const l = maps.filter((x) => x.kind === k); return l.length > 0 && h('fieldset', { class: 'offkind' }, h('legend', null, swatch(k), t), h('ul', null, l.map(row))); }),
       foot,
-      h('div', { class: 'offcard' }, h('h3', null, 'Or save the overview of every map'), h('p', null, 'The whole sky at low detail: enough to see where things are, not to zoom in. One picture of each map covers it all.'),
+      h('div', { class: 'offcard' }, h('h3', null, 'Or save the overview of every map'), h('p', null, 'The whole sky at low detail: enough to see where things are, not to zoom in.'),
         h('div', { class: 'row' }, h('button', { class: 'btn', id: 'offover', disabled: !rest.length || Boolean(run) || net?.offline, onclick: () => start(rest.map((t) => ({ id: t.id, overview: true, area: null }))) }, rest.length ? `Save ${n(rest.length)} ${rest.length === 1 ? 'overview' : 'overviews'}, about ${megabytes(sum)}` : 'Every overview is saved'))));
     drawFoot(); if (keep) document.getElementById(keep)?.focus({ preventScroll: true });
   }
@@ -273,7 +277,7 @@ export async function show(root, params) {
   async function start(jobs) {
     if (run || !jobs.length) return;
     const ctl = new AbortController(), mine = run = { ctl, held: null, open: null, jobs: jobs.map((j) => ({ ...j, state: 'wait', message: '', done: 0, total: 0, bytes: 0 })) };
-    drawTop(); drawForm(); const ui = progress(mine); work.scrollIntoView?.({ block: 'nearest' });
+    drawTop(); drawForm(); const ui = progress(mine); work.scrollIntoView({ block: 'center' });
     // Ask the browser not to clear these files when space runs short. It may say no; saving goes ahead either way.
     navigator.storage?.persist?.().catch(() => false);
     const queue = [...mine.jobs], one = async () => {
@@ -283,7 +287,7 @@ export async function show(root, params) {
         try {
           const r = await saveMap(j.id, { overview: j.overview, area: j.area, label: { ...named(j.id), kind: known(j.id)?.kind || entry(j.id)?.kind || 'radio' } }, { signal: ctl.signal, gate: async () => { if (mine.held) await mine.held; }, progress: (done, total, bytes) => { Object.assign(j, { done, total, bytes }); ui.soon(); } });
           Object.assign(j, r); if (r.state === 'full') { mine.full = true; ctl.abort(); }
-        } catch (e) { j.state = ctl.signal.aborted ? 'stopped' : e.state || 'silent'; j.message = ctl.signal.aborted ? 'Stopped before anything arrived.' : e.state ? e.message : `Could not be saved: ${e.message}.`; if (!e.state && !ctl.signal.aborted) console.error(e); }
+        } catch (e) { j.state = ctl.signal.aborted ? 'stopped' : e.state || 'silent'; j.message = ctl.signal.aborted ? 'Nothing had arrived yet.' : e.state ? e.message : `Could not be saved: ${e.message}.`; if (!e.state && !ctl.signal.aborted) console.error(e); }
         ui.draw();
       }
     };
