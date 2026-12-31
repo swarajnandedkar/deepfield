@@ -336,7 +336,8 @@ export async function show(root, params) {
       outlines = A.graphicOverlay({ color: '#ff5a47', lineWidth: 2 }); spot = A.graphicOverlay({ color: '#f3eee3', lineWidth: 1 }); al.addOverlay(spot); al.addOverlay(outlines);
       tools = mount({ A, al, say, only: () => off?.stops || null, blank: (m) => { if (hint.textContent || st.survey.id !== m.id) return; const dec = al.getRaDec()[1], other = ['RACS mid', 'NVSS', 'TGSS'].map((x) => RADIO_STOPS.find((y) => y.name === x)).find((x) => x.id !== m.id && dec >= x.dec[0] && dec <= x.dec[1]); fill(hint, h('span', null, `${m.name} has not mapped this part of the sky. `), other && h('button', { onclick: () => tune(other) }, `Use ${other.name}, ${other.freq}`)); } });
       stage.parentNode.querySelector('.dock').append(tools.panel, tools.readout); drawTuner();
-      if (measured(st.survey)) { al.setBaseImageLayer(layer(A, st.survey)); } tools.based(st.survey);
+      // When the address names another map than the last one used, apply() switches to it in a moment; loading the old one first would be wasted.
+      if (off || !params.get('s') || params.get('s') === st.survey.id) { if (measured(st.survey)) al.setBaseImageLayer(layer(A, st.survey)); if (st.survey.id) tools.based(st.survey); }
       al.on('positionChanged', moved); al.on('zoomChanged', moved); note();
       al.on('click', async (o) => {
         if (!o || o.isDragging || !Number.isFinite(o.ra)) return;

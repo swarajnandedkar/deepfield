@@ -62,9 +62,9 @@ export function heldAt(map, ra, dec) {
 /** The saved map to show first at a position: the one held in most detail there. */
 export const bestAt = (maps, ra, dec) => Object.entries(maps).map(([id, x]) => ({ id, ...heldAt(x, ra, dec) })).sort((a, b) => (b.level === 'area') - (a.level === 'area') || b.depth - a.depth)[0] || null;
 
-/** Show in the header, on every page, that answers come from saved copies. */
-async function badge() {
-  const why = (await manifest()).offline ? 'switch' : navigator.onLine === false ? 'device' : (await tell('state', 800))?.away === 'failed' ? 'server' : null;
+/** Show in the header, on every page, that answers come from saved copies. fresh: the page has just opened, so how it was answered still counts. */
+async function badge(fresh = false) {
+  const why = (await manifest()).offline ? 'switch' : navigator.onLine === false ? 'device' : fresh && (await tell('state', 800))?.away === 'failed' ? 'server' : null;
   document.getElementById('offnow')?.remove(); if (why) document.querySelector('.bar')?.append(h('a', { id: 'offnow', class: 'offnow', href: '#/offline' }, why === 'switch' ? 'Working offline' : 'No connection'));
 }
 // Runs once when the app starts. The app works without any of this.
@@ -73,5 +73,5 @@ export function boot() {
   // Saving the app's files (about 4 MB) can wait until the page itself has what it needs.
   const start = () => navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('Offline support did not start:', e.message));
   if (document.readyState === 'complete') setTimeout(start, 1500); else addEventListener('load', () => setTimeout(start, 1500), { once: true });
-  badge(); addEventListener('online', badge); addEventListener('offline', badge);
+  badge(true); addEventListener('online', () => badge()); addEventListener('offline', () => badge());
 }

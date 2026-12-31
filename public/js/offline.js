@@ -247,7 +247,7 @@ export async function show(root, params) {
   function drawFoot() {
     const list = ticked(), e = list.map((t) => cost(t)), bytes = e.reduce((a, x) => a + x.bytes, 0), files = e.reduce((a, x) => a + x.files, 0), free = room?.quota ? room.quota - room.usage : Infinity;
     const go = `Save ${list.length === 1 ? 'this map' : `${n(list.length)} maps`}`;
-    fill(foot, h('p', { role: 'status' }, list.length ? [h('b', null, `${n(list.length)} ${list.length === 1 ? 'map' : 'maps'}, about ${megabytes(bytes)}`), ` in ${n(files)} files${bytes > free ? '. That is more than this browser has room for' : ''}`] : 'Tick the maps you want to save.'),
+    fill(foot, h('p', { role: 'status' }, list.length ? [h('b', null, `${n(list.length)} ${list.length === 1 ? 'map' : 'maps'}, about ${megabytes(bytes)}`), ` in ${n(files)} files${bytes > free ? '. That is more than this browser has room for' : ''}`] : 'Tick the maps you want to save.', net?.offline && h('span', { class: 'warn' }, saved.offline ? ' Switch off “Work offline” to save more.' : ' There is no connection to save with.')),
       h('button', { class: 'btn main', id: 'offsave', disabled: !list.length || !files || Boolean(run) || net?.offline || bytes > free, onclick: () => start(list.map((t) => ({ id: t.id, overview: st.overview, area: { ...(st.radius >= WHOLE ? { name: 'Whole sky', ra: 0, dec: 0 } : st.place), radius: st.radius, detail: st.detail } }))) }, list.length ? go : 'Save maps'));
   }
   function drawForm() {
