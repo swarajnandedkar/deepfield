@@ -72,7 +72,7 @@ test('M 101 between 1 May and 1 June 2023: the supernova comes from the alerts a
   assert.deepEqual(jobs[0].fresh.map((e) => e.date), ['2023-05-29', '2023-05-25']); assert.deepEqual(jobs[0].older.map((e) => e.date), ['2023-04-22']);
   const kinds = r.finds.map((f) => f.kind); assert.deepEqual(kinds, ['alert', 'change', 'images', 'obs'].filter((k) => kinds.includes(k)).sort((a, b) => kinds.indexOf(a) - kinds.indexOf(b))); assert.equal(counted(r.finds), 1);
   const alert = r.finds.find((f) => f.kind === 'alert'), change = r.finds.find((f) => f.kind === 'change'); assert.match(alert.text, /ALeRCE’s classifier/); assert.match(change.known.text, /SN 2023ixf/); assert.match(alert.known.text, /SN 2023ixf/); assert.match(change.text, /shows it too, so it is not a passing asteroid/); assert.match(change.href, /^#\/timeline\?.*a=ztf%3Aold&b=ztf%3An1&y=2023$/);
-  assert.equal(r.finds.find((f) => f.kind === 'images').count, 2); assert.equal(r.finds.find((f) => f.kind === 'obs').count, 1); assert.ok(r.lines.some((l) => l.bad && /Hubble/.test(l.text))); assert.ok(r.lines.some((l) => /1 single alert set aside/.test(l.text))); assert.equal(r.marks.images, '2023-05-29');
+  assert.equal(r.finds.find((f) => f.kind === 'images').count, 2); assert.equal(r.finds.find((f) => f.kind === 'obs').count, 1); assert.ok(r.lines.some((l) => l.bad && /Hubble/.test(l.text))); assert.ok(r.lines.some((l) => /1 alert seen only once or twice was set aside/.test(l.text))); assert.equal(r.marks.images, '2023-05-29');
   assert.ok(!/—/.test(JSON.stringify([r.finds, r.lines])));
 });
 test('a known asteroid is set aside, a quiet field finds nothing, and what fails is said', async () => {

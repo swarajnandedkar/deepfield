@@ -154,5 +154,6 @@ export function verdict(r) {
   if (failed.length) cautions.push(`Not checked, because the service did not answer: ${list(failed, 12)}.`);
   const must = ['SIMBAD', 'Gaia DR3', 'AAVSO VSX'].filter((n) => failed.includes(n));
   if (must.length && ['nothing', 'star', 'listed', 'gone'].includes(level)) { text = `Cannot say yet, because ${list(must)} did not answer. ${level === 'nothing' ? 'The others found nothing here' : `So far: ${text}`}`; level = 'incomplete'; }
+  else if (level === 'nothing' && dated && failed.includes('IMCCE SkyBoT')) { text = `Nothing fixed is catalogued within ${span(on)} of this spot, but asteroids could not be checked`; level = 'incomplete'; }
   return { known: !['nothing', 'incomplete'].includes(level), text, level, lines, cautions, name, item };
 }
