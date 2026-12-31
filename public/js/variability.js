@@ -28,19 +28,21 @@ export function usualRange(points, least = 12) {
   return { bright: lo - 3 * err, faint: hi + 3 * err, mid: median(m), n: p.length, err, from: Math.min(...p.map((x) => x[0])), to: Math.max(...p.map((x) => x[0])) };
 }
 /**
- * Compare the newest measurement of each filter with the range set by the earlier ones. since: ignore measurements up to this day.
- * Returns one line per filter: { source, band, newest, range, state } with state 'brighter', 'fainter', 'usual', or 'few' when too few came before.
- * nights is how many of the last three separate nights are outside on the same side, because a single wild value is usually a bad measurement.
+ * Compare the newest measurement of each filter with the range set by earlier ones. since: the day of the last check, if there was one.
+ * Returns one line per filter: { source, band, newest, range, state, nights, start } with state 'brighter', 'fainter', 'usual', or 'few' when too few came before.
+ * nights is how many of the last three separate nights are outside on the same side, because a single wild value is usually a bad measurement;
+ * start is the first night of the present spell outside, so that one long outburst is told once and not every day.
  */
-export function newestAgainstUsual(series, since = -Infinity) {
+export function newestAgainstUsual(series, since = Infinity) {
   return series.map((s) => {
-    const p = s.points.filter((x) => Number.isFinite(x[1])).sort((a, b) => a[0] - b[0]), newest = p.at(-1); if (!newest || !(newest[0] > since)) return null;
-    // Leave out the last three nights when setting the range, or a real change would widen the range it is judged by.
-    const nights = []; for (let i = p.length - 1; i >= 0 && nights.length < 3; i--) { const d = Math.floor(p[i][0]); if (!nights.some((q) => q.d === d)) nights.push({ d, m: p[i][1] }); }
-    const range = usualRange(p.filter((x) => Math.floor(x[0]) < nights.at(-1).d)), err = newest[2] || range?.err || 0;
-    if (!range) return { source: s.source, band: s.band, newest, range: null, state: 'few', nights: 0 };
-    const side = newest[1] + err < range.bright ? 'brighter' : newest[1] - err > range.faint ? 'fainter' : 'usual', out = (m) => (side === 'brighter' ? m < range.bright : m > range.faint);
-    return { source: s.source, band: s.band, newest, range, state: side, nights: side === 'usual' ? 0 : nights.filter((q) => out(q.m)).length };
+    const p = s.points.filter((x) => Number.isFinite(x[1])).sort((a, b) => a[0] - b[0]), newest = p.at(-1); if (!newest) return null;
+    // The range comes from before the last check and at least two months before the newest night. Otherwise a slow outburst would widen the very range it is judged by.
+    const nights = []; for (let i = p.length - 1; i >= 0; i--) { const d = Math.floor(p[i][0]); if (nights.at(-1)?.d !== d) nights.push({ d, m: p[i][1] }); }
+    const cut = Math.min(since, newest[0] - 60), range = usualRange(p.filter((x) => x[0] < cut)) || usualRange(p.filter((x) => Math.floor(x[0]) < (nights[2] || nights.at(-1)).d)), err = newest[2] || range?.err || 0;
+    if (!range) return { source: s.source, band: s.band, newest, range: null, state: 'few', nights: 0, start: null };
+    const state = newest[1] + err < range.bright ? 'brighter' : newest[1] - err > range.faint ? 'fainter' : 'usual', out = (q) => (state === 'brighter' ? q.m < range.bright : q.m > range.faint);
+    let start = nights[0].d; if (state !== 'usual') for (let i = 1; i < nights.length && (out(nights[i]) || (nights[i + 1] && out(nights[i + 1]))); i++) if (out(nights[i])) start = nights[i].d;
+    return { source: s.source, band: s.band, newest, range, state, nights: state === 'usual' ? 0 : nights.slice(0, 3).filter(out).length, start: state === 'usual' ? null : start };
   }).filter(Boolean);
 }
 /** Does the brightness move more than the measuring errors explain? { varies, spread, err, ratio }: spread covers the middle 90% of the measurements. */
