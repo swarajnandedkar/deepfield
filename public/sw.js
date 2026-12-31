@@ -45,6 +45,7 @@ self.addEventListener('activate', (e) => e.waitUntil((async () => {
 self.addEventListener('message', (e) => {
   const reply = (x) => e.ports[0]?.postMessage(x), type = e.data?.type;
   if (type === 'changed') { reading = null; e.waitUntil(load().then(() => reply({ ok: true }))); }   // the page has written a new list
+  if (type === 'claim') e.waitUntil(self.clients.claim().then(() => reply({ ok: true })));   // a page reloaded past the worker (Shift and reload) asks for it back
   if (type === 'state') e.waitUntil(load().then((s) => reply({ offline: s.offline, away: away?.why || null })));
 });
 
@@ -148,6 +149,7 @@ self.addEventListener('fetch', (e) => {
   }
   // Nobody needs to know which patch of sky a person opened, so this report never leaves, online or not.
   if (req.url.startsWith(LOGGER)) return e.respondWith(new Response(null, { status: 204 }));
+  if (req.cache === 'reload' && now && !now.offline) return;   // the Offline page is fetching a newer version of a saved map
   if (now && !now.offline && !whose(now, url)) return;   // nothing to do with a saved map: the browser handles it as if there were no worker
   e.respondWith(outside(req, url));
 });

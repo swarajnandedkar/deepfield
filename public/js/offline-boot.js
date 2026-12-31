@@ -9,8 +9,9 @@ const NOTHING = () => ({ version: 1, offline: false, maps: {} });
 export const possible = () => 'caches' in globalThis && 'serviceWorker' in navigator;
 
 // ---------- The list of saved maps ----------
-// { offline, maps: { <map ID>: { name, agency, range, kind, frame, order, min, bases, ext, release, bytes, files, overview, areas } } }
-// overview: { depth, at, partial } for the whole sky at low detail, or null. areas: [{ name, ra, dec, radius, depth, want, at, partial }].
+// { offline, maps: { <map ID>: { name, agency, range, kind, frame, width, order, min, bases, ext, release, bytes, files, overview, areas } } }
+// overview: { depth, want, bytes, at, partial } for the whole sky at low detail, or null. areas: [{ name, ra, dec, radius, depth, want, asked, bytes, at, partial }],
+// where depth is the finest order held in full, want the one to reach, and asked the one asked for before the limits on size were applied.
 export async function manifest() {
   if (!possible()) return NOTHING();
   try { return (await (await (await caches.open(MAPS)).match(LIST))?.json()) || NOTHING(); } catch { return NOTHING(); }
@@ -42,7 +43,7 @@ const answers = async (wait) => { for (const u of KNOCK) try { await fetch(u, { 
  * did not answer), 'archives' (the app answers, but from this computer, and the map servers cannot be reached).
  */
 export async function connection(wait = 4000) {
-  const m = await manifest(), say = (why) => ({ offline: Boolean(why), why, maps: m.maps });
+  const m = await manifest(), say = async (why) => { if (why && possible() && !navigator.serviceWorker.controller) await tell('claim', 1000); return { offline: Boolean(why), why, maps: m.maps }; };
   if (m.offline) return say('switch');
   if (navigator.onLine === false) return say('device');
   const away = (await tell('state', 800))?.away;
