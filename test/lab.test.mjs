@@ -2,9 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as filt from '../public/js/filters.js';
-import { normalise, sources, study, pairUp, strongest, aperture, skyNoise, lightCurve, widthAt, starWidth, tooSharp } from '../public/js/changes.js';
+import { normalise, sources, study, pairUp, strongest, aperture, skyNoise, lightCurve, widthAt, starWidth, tooSharp, lineUp, overlap, referenceFor, changeIn, nextChange, crossed } from '../public/js/changes.js';
 import { resample } from '../public/js/wcs.js';
-import { chooseFrames, compass, barHeight, dateTicks, dayNumber, MAX_FRAMES } from '../public/js/timeline.js';
+import { chooseFrames, compass, barHeight, dateTicks, dayNumber, MAX_FRAMES, carryOver, dateSpan, goodDate, toPixels, partly, coverNote, barSummary } from '../public/js/timeline.js';
 
 const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} is not within ${tol} of ${b}`);
 // A deterministic star field, as in timeline.test.mjs: [x, y, flux] stars on a noisy background of 100. width is the stars' Gaussian sigma.
@@ -103,6 +103,52 @@ test('the playback comparison is the same one the two-image comparator makes', (
   const noisy = (stars, seed) => normalise(field(N, stars, seed, 10)).z, weak = [...base, [101, 97, 2150]];
   assert.equal(pairUp(noisy(base, 1), noisy(weak, 2), N, { linear: true }).items.length, 1); assert.equal(pairUp(noisy(base, 1), noisy(weak, 2), N, { linear: true, merged: true }).items.length, 0);
 });
+// A frame as the player keeps it: the grid in sigmas, its sources, and what was fetched. Here the grid is the image itself.
+const frame = (stars, seed, { hole = null, spoil = null, ...f } = {}) => { const data = field(N, stars, seed); if (hole) for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (hole(x, y)) data[y * N + x] = NaN; spoil?.(data); const g = normalise(data); return { ...g, w: 1, src: sources(g.z, N), to: (x, y) => [x, y], f: { img: { w: N, h: N, data }, linear: true, ...f } }; };
+test('each frame is compared with the first, or with the one before it', () => {
+  assert.deepEqual([0, 1, 2, 3].map((i) => referenceFor('first', i)), [-1, 0, 0, 0]); assert.deepEqual([0, 1, 2, 3].map((i) => referenceFor('prev', i)), [-1, 0, 1, 2]); assert.equal(referenceFor('img', 3), 0, 'plain images list what changed since the first');
+  // Quiet, quiet, then a star that appears, stays, and goes again.
+  const star = [101, 97, 4000], run = [frame(base, 1), frame(base, 2), frame([...base, star], 3), frame([...base, star], 4), frame(base, 5)], what = (view) => run.map((_, i) => changeIn(run, i, view)?.items.map((it) => it.kind).join() ?? null);
+  assert.deepEqual(what('first'), [null, '', 'new', 'new', '']); assert.deepEqual(what('prev'), [null, '', 'new', '', 'gone']);
+  const since = run.map((_, i) => changeIn(run, i, 'first')); assert.equal(nextChange(since, 0, 1), 2); assert.equal(nextChange(since, 2, 1), 3); assert.equal(nextChange(since, 3, 1), -1, 'nothing after the last'); assert.equal(nextChange(since, 3, -1), 2); assert.equal(nextChange(since, 2, -1), -1, 'nothing before the first'); assert.equal(nextChange([], 0, 1), -1);
+  assert.equal(since[2].seen, 1); assert.equal(since[2].hits, 0);
+  // Processed pictures are not judged, whichever of the two is one.
+  const mixed = [run[0], frame([...base, star], 6, { picture: true, linear: false }), run[2]]; assert.deepEqual(changeIn(mixed, 1, 'first'), { picture: true, items: [] }); assert.deepEqual(changeIn(mixed, 2, 'prev'), { picture: true, items: [] }); assert.equal(changeIn(mixed, 2, 'first').items.length, 1);
+  // A cosmic-ray hit is set aside and counted, in raw frames only.
+  const ray = (data) => { for (let k = 0; k < 6; k++) data[(97 + k) * N + 101 + k] += 700; }, struck = [run[0], frame(base, 7, { spoil: ray })]; assert.equal(changeIn(struck, 1, 'first').items.length, 0); assert.equal(changeIn(struck, 1, 'first').hits, 1);
+  struck[1].f.merged = true; struck[1].psf = undefined; assert.equal(changeIn(struck, 1, 'first').hits, 0);
+});
+test('a frame that shows only part of the field is never reported as unchanged', () => {
+  // A new star on nights 2 and 3, but on night 3 the half of the field that holds it is missing.
+  const star = [140, 97, 6000], run = [frame(base, 1), frame([...base, star], 2), frame([...base, star], 3, { hole: (x) => x >= 90 })], r = run.map((_, i) => changeIn(run, i, 'first'));
+  assert.equal(r[1].items.length, 1); assert.equal(r[2].items.length, 0); near(r[2].seen, 0.45, 0.01, 'share seen in both'); assert.equal(partly(r[1]), false); assert.equal(partly(r[2]), true); assert.equal(partly(null), false); assert.equal(partly({ picture: true, items: [] }), false);
+  near(overlap(run[2].z, frame(base, 4, { hole: (x) => x < 80 }).z), 0.05, 0.01, 'two halves share a strip'); assert.equal(overlap(run[0].z, run[1].z), 1);
+  const name = 'the first image (Mar 1, 2023)'; assert.equal(coverNote(r[1], 1, 1, name), ''); assert.equal(coverNote(r[2], run[2].filled, 1, name), 'This frame covers only 45% of the field, so changes elsewhere cannot be seen.');
+  assert.equal(coverNote({ seen: 0.4 }, 1, 0.4, name), 'The first image (Mar 1, 2023) covers only 40% of the field, so changes elsewhere cannot be seen.'); assert.equal(coverNote({ seen: 0.2 }, 0.6, 0.6, name), 'Only 20% of the field shows in both this frame and the first image (Mar 1, 2023), so changes elsewhere cannot be seen.');
+  assert.match(coverNote({ seen: 0.86 }, 0.93, 0.93, name), /^Only 86% /, 'two small gaps in different places add up'); assert.match(coverNote({ seen: 0.001 }, 0.001, 1, name), /only 1%/);
+});
+test('the words under the bars count only frames that were checked', () => {
+  const quiet = { items: [], seen: 1 }, hit = { items: [{ snr: 20 }], seen: 1 }, pic = { picture: true, items: [] }, thin = { thin: true, items: [], seen: 1 }, half = { items: [], seen: 0.4 };
+  assert.equal(barSummary([null, quiet, quiet]), 'No frame has one.'); assert.equal(barSummary([null, hit, quiet]), '1 frame has one.'); assert.equal(barSummary([null, hit, hit]), '2 frames have one.'); assert.equal(barSummary([null]), ''); assert.equal(barSummary([]), '');
+  assert.match(barSummary([null, pic, pic]), /^None of these frames could be checked, because processed pictures/); assert.match(barSummary([null, thin]), /^None .* too few stars/); assert.match(barSummary([null, thin, pic]), /^None .* processed pictures or share too few stars/);
+  assert.equal(barSummary([null, quiet, quiet, pic, pic, pic, thin]), 'No change in the 2 frames that could be checked; 4 could not be.'); assert.equal(barSummary([null, quiet, pic]), 'No change in the one frame that could be checked; 1 could not be.'); assert.equal(barSummary([null, hit, pic, pic]), '1 frame has one; 2 could not be checked.');
+  assert.match(barSummary([null, quiet, half]), /One frame, with a striped bar, shows only part of the field/); assert.match(barSummary([null, half, half]), /2 frames, with striped bars, show only part/); for (const r of [[null, pic], [null, thin, pic], [null, quiet, pic]]) assert.doesNotMatch(barSummary(r), /No frame has one/);
+});
+test('a frame whose pointing is off is lined up, and measured where its own stars are', () => {
+  // The second image shows every star 2.4 pixels to the right and 1.7 down. On the grid, where north is up, that is 2.4 right and 1.7 up or down as the map of the sky says.
+  const wcs = { crval: [10, 20], crpix: [100.5, 100.5], cd: [-1e-3 / 3.6, 0, 0, 1e-3 / 3.6] }, image = (stars, seed) => ({ w: N, h: N, data: field(N, stars, seed), wcs }), place = [10, 20, (N * 1e-3) / 3.6, N], off = [2.4, -1.7], moved = base.map(([x, y, f]) => [x + off[0], y + off[1], f]);
+  const A = image(base, 1), B = image(moved, 2), lay = (im) => sources(normalise(resample(im, ...place)).z, N), ref = lay(A), up = lineUp(ref, lay(B), B, place, resample), close = (list) => { const d = ref.slice(0, 20).map((s) => Math.min(...list.map((q) => Math.hypot(q.x - s.x, q.y - s.y)))).sort((p, q) => p - q); return d[14]; };
+  near(Math.hypot(up.shift.dx, up.shift.dy), Math.hypot(...off), 0.15, 'size of the shift'); assert.ok(close(lay(B)) > 2, 'before: the stars do not coincide'); assert.ok(close(sources(up.z, N)) < 0.3, `after: the pictures coincide (${close(sources(up.z, N))})`); assert.ok(close(up.src) < 0.3, 'and so do the listed sources');
+  // A place on the grid leads to the star's own pixels in each image, so the light measured there is the star's.
+  const [x, y, f] = base[30], home = toPixels(A.wcs, place), there = toPixels(B.wcs, place, up.shift), g = ref.reduce((m, s) => { const p = home(s.x, s.y), d = Math.hypot(p[0] - x, p[1] - y); return d < m[0] ? [d, s] : m; }, [9, null])[1];
+  const p = there(g.x, g.y); near(p[0], x + off[0], 0.3, 'its x in the second image'); near(p[1], y + off[1], 0.3, 'its y'); near(aperture(B.data, N, ...p, 4.5).flux / f, 1, 0.06, 'its light');
+  assert.equal(lineUp(ref.slice(0, 3), lay(B), B, place, resample), null, 'too few stars to line up on');
+});
+test('a spot on the path of something that moves is recognised', () => {
+  const moved = { kind: 'moved', from: { x: 100, y: 180 }, x: 100, y: 60, snr: 90 }, r = [null, { items: [] }, { items: [moved, { kind: 'new', x: 20, y: 20 }] }];
+  assert.equal(crossed(r, { x: 100, y: 60 }, 4), true, 'where it ended'); assert.equal(crossed(r, { x: 102, y: 120 }, 4), true, 'half-way'); assert.equal(crossed(r, { x: 100, y: 180 }, 4), true, 'where it began');
+  assert.equal(crossed(r, { x: 110, y: 120 }, 4), false, 'beside the path'); assert.equal(crossed(r, { x: 100, y: 40 }, 4), false, 'beyond its end'); assert.equal(crossed(r, { x: 20, y: 20 }, 4), false, 'a new star is not a moving one'); assert.equal(crossed([null], { x: 1, y: 1 }, 4), false);
+});
 test('a cosmic-ray hit is told from a star by its sharpness', () => {
   // Stars of one seeing, plus a one-pixel-wide streak and a single hot pixel of the same total light.
   const stars = [[40, 40, 3000], [90.4, 60.7, 2000], [150, 120.5, 4000], [60, 150, 1500], [120, 30, 2500]], a = field(N, stars, 8, 1, 1.3);
@@ -136,6 +182,16 @@ test('frames are narrowed by telescope and date, then capped with an even spread
   // A survey stacked over several years is in range when its years overlap the range.
   assert.deepEqual(chooseFrames(all, { from: '2012-03-01', to: '2012-09-01' }).set.map((e) => e.id), ['hips:ps1_r']); assert.equal(chooseFrames(all, { from: '2015-01-01', to: '2016-01-01' }).set.length, 0);
   assert.equal(chooseFrames(all, { tel: 'Nobody' }).set.length, 0); assert.equal(chooseFrames([], {}).set.length, 0); assert.ok(MAX_FRAMES >= 20 && MAX_FRAMES <= 80);
+});
+
+test('a date is acted on only when it is whole, and a new colour keeps the narrowing that still fits', () => {
+  // What a browser reports while 03/10/2023 is typed, and then odd ones.
+  assert.deepEqual(['', '0002-03-10', '0020-03-10', '0202-03-10', '2023-03-10'].map((v) => goodDate(v, 2026.9)), [false, false, false, false, true]);
+  assert.equal(goodDate('1948-12-31', 2026.9), false); assert.equal(goodDate('1949-01-01', 2026.9), true); assert.equal(goodDate('2026-12-31', 2026.1), true); assert.equal(goodDate('2027-01-01', 2026.9), false); assert.equal(goodDate('20230-03-10', 2026.9), false);
+  const e = (tel, date) => ({ telescope: tel, date, from: +date.slice(0, 4), to: +date.slice(0, 4) }), blue = [e('Palomar Sky Survey I', '1955-04-23'), e('Zwicky', '2022-05-01'), e('Zwicky', '2023-05-21')], year = (tel, y) => ({ tel, from: `${y}-01-01`, to: `${y}-12-31` });
+  assert.deepEqual(carryOver(blue, year('Zwicky', 2023)), year('Zwicky', 2023), 'kept'); assert.deepEqual(carryOver(blue, year('Pan-STARRS', 2023)), year('', 2023), 'the dates still fit'); assert.deepEqual(carryOver(blue, year('Zwicky', 2015)), { tel: 'Zwicky', from: '', to: '' }, 'the telescope still fits'); assert.deepEqual(carryOver(blue, year('Hubble', 2015)), { tel: '', from: '', to: '' }); assert.deepEqual(carryOver([], year('Zwicky', 2023)), { tel: '', from: '', to: '' });
+  // The span is known whenever there are images, however the person has narrowed them.
+  assert.deepEqual(dateSpan(blue), ['1955-04-23', '2023-05-21']); assert.deepEqual(dateSpan([...blue, { telescope: 'Stack', date: null, from: 1950, to: 2024 }]), ['1950-01-01', '2024-12-31']); assert.equal(dateSpan([]), null);
 });
 
 // ---------- Brightness over time ----------
@@ -205,4 +261,28 @@ test('calibration, burnt-out stars, gaps and frames measured on their own pixels
   // The memo makes a second spot cheap without changing any answer.
   const memo = new Map(), one = lightCurve(frames, N, SPOT, { radius: 4.5, memo }), size = memo.size, two = lightCurve(frames, N, SPOT, { radius: 4.5, memo });
   assert.deepEqual(two.points, one.points); assert.equal(memo.size, size); assert.deepEqual(one.points, lightCurve(frames, N, SPOT, { radius: 4.5 }).points);
+});
+// Every third star of the lattice. In a crowded field some of the "empty" places used to judge the noise catch a star, which makes the errors larger than they need be; here they should be about right.
+const sparse = lattice.filter((_, k) => k % 3 === 0);
+test('quoted errors match the scatter from night to night', () => {
+  // Forty nights of one steady sky. For stars of known, constant light the spread of the answers is the true error.
+  const many = 40, targets = [[SPOT.x, SPOT.y, 260], [70.4, 129.7, 900]], frames = Array.from({ length: many }, (_, i) => ({ z: field(N, [...sparse, ...targets], 100 + i, 1, 1.3) })), memo = new Map();
+  for (const [x, y, f] of targets) {
+    const p = lightCurve(frames, N, { x, y }, { radius: 4.5, memo }).points, m = p.map((q) => q.mag), mean = m.reduce((a, b) => a + b) / many, real = Math.sqrt(m.reduce((a, b) => a + (b - mean) ** 2, 0) / (many - 1)), told = p.map((q) => q.magErr).sort((a, b) => a - b)[many / 2];
+    assert.ok(p.every((q) => !q.limit && !q.gap)); assert.ok(told / real > 0.8 && told / real < 1.6, `a star of ${f}: quoted ${told.toFixed(4)}, real ${real.toFixed(4)}`);
+  }
+});
+test('an upper limit is three times the noise of the aperture, and rough light raises it', () => {
+  // With a zero point of 25 the limit is 25 - 2.5 log10(3 x noise). The noise of one empty aperture is measured here directly, over many empty places and nights.
+  const frames = Array.from({ length: 16 }, (_, i) => ({ z: field(N, sparse, 300 + i, 1, 1.3), zp: 25 })), fl = frames.flatMap((f) => [40, 70, 100, 130, 160].flatMap((x) => [40, 70, 100, 130].map((y) => aperture(f.z, N, x, y, 4.5).flux))), noise = Math.sqrt(fl.reduce((a, b) => a + b * b, 0) / fl.length);
+  const p = lightCurve(frames, N, SPOT, { radius: 4.5 }).points, limits = p.filter((q) => q.limit); assert.ok(limits.length >= 15, 'an empty place is empty'); const mid = limits.map((q) => q.mag).sort((a, b) => a - b)[limits.length >> 1]; near(mid, 25 - 2.5 * Math.log10(3 * noise), 0.15, 'the limit');
+  // A patch four times rougher than open sky, as in a spiral arm: the error there must grow to match, or noise would pass for a star.
+  const rough = frames.map((f, i) => { const z = Float32Array.from(f.z), extra = field(N, [], 400 + i, 4); for (let y = 84; y < 116; y++) for (let x = 84; x < 116; x++) z[y * N + x] += extra[y * N + x] - 100; return { ...f, z }; }), r = lightCurve(rough, N, SPOT, { radius: 4.5 }).points;
+  assert.ok(r.filter((q) => !q.limit).length <= 1, `${r.filter((q) => !q.limit).length} false detections`); near(r[0].err / p[0].err, 4, 1.2, 'how much larger the error is'); assert.ok(r.every((q, i) => !q.limit || q.mag < p[i].mag - 1), 'and the limit is brighter');
+});
+test('one bad comparison star among few does not move the answer, and the caller is told how far to trust them', () => {
+  // Three comparison stars are too few to throw one out, so the frame scale itself has to resist the one that flares on night 3.
+  const three = [[40, 40, 3000], [160, 50, 2600], [60, 160, 3400]], night = (i, k = three.length) => ({ z: field(N, [...three.slice(0, k).map(([x, y, f], j) => [x, y, f * (i === 2 && j === 1 ? 4 : 1)]), [SPOT.x, SPOT.y, 1500]], 500 + i, 1, 1.3) }), lc = lightCurve([0, 1, 2, 3, 4].map((i) => night(i)), N, SPOT, { radius: 4.5 }), m = lc.points.map((q) => q.mag);
+  assert.equal(lc.used, 3); assert.equal(lc.judged, false, 'three stars cannot vouch for each other'); near(m[2], (m[0] + m[1] + m[3] + m[4]) / 4, 0.05, 'the night of the flare');
+  assert.equal(lightCurve(nights([600, 600, 600]), N, SPOT, { radius: 4.5 }).judged, true); assert.equal(lightCurve(nights([600, 600]), N, SPOT, { radius: 4.5 }).judged, false, 'nor can two nights'); assert.equal(lightCurve([0, 1, 3].map((i) => night(i, 1)), N, SPOT, { radius: 4.5 }).judged, false);
 });
