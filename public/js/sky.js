@@ -167,6 +167,8 @@ export async function show(root, params) {
   const dropped = () => { if (!off) fill(copy, h('span', null, 'The connection has gone. What is on screen stays, but nothing new will load. '), h('button', { onclick: useSaved }, 'Show saved maps')); };
   const returned = () => { if (off?.why === 'switch') return; told = ''; if (off) fill(copy, h('span', null, 'The connection is back. '), h('button', { onclick: () => location.reload() }, 'Load every map again')); else fill(copy); };
   addEventListener('offline', dropped); addEventListener('online', returned);
+  // Keep messages clear of the tuner and the readout above it: the tuner's height depends on the maps listed and on the width of the page.
+  const fit = new ResizeObserver(() => { hint.style.bottom = `${tuner.offsetHeight + 36}px`; }); fit.observe(tuner);
 
   async function browse() {
     const box = document.getElementById('box'), out = h('div', { class: 'maps' }), f = { q: '', band: '', agency: '' };
@@ -283,7 +285,7 @@ export async function show(root, params) {
     h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'sa', checked: st.all, onchange: (e) => { st.all = e.target.checked; draw(); } }), 'Outline all on the sky'),
     st.agency === 'ISRO' || (!here && st.by === 'astrosat') ? h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'sm', checked: !!moc, onchange: (e) => coverage(e.target.checked) }), 'Show every AstroSat field') : null);
     const g = got.get(st.by), a = archives.find((x) => x.id === st.by), capped = here && [...got].filter(([id, x]) => x.capped && (!st.agency || archives.find((y) => y.id === id).agency === st.agency)).map(([id]) => archives.find((y) => y.id === id).name);
-    const status = off && !rows.length && !waiting ? null : here ? h('p', { class: 'dim', role: 'status' }, waiting ? `${n(rows.length)} so far, ${waiting} ${waiting === 1 ? 'archive' : 'archives'} still answering` : ((k) => `${n(rows.length)} ${rows.length === 1 ? 'record' : 'records'} from ${k} ${k === 1 ? 'archive' : 'archives'}`)(new Set(rows.map((r) => r.archive)).size))
+    const status = off && !rows.length && !waiting ? null : here ? h('p', { class: 'dim', role: 'status' }, waiting ? `${n(rows.length)} so far, ${waiting} ${waiting === 1 ? 'archive' : 'archives'} still answering` : ((k) => `${n(rows.length)} ${rows.length === 1 ? 'record' : 'records'} from ${k} ${k === 1 ? 'archive' : 'archives'}${off && off.why !== 'archives' ? ', saved earlier' : ''}`)(new Set(rows.map((r) => r.archive)).size))
       : h('p', { class: 'dim', role: 'status' }, g?.wait ? 'Asking the archive…' : st.by === 'astrosat' ? `${n(rows.length)} sky fields imaged by AstroSat, richest first` : `${n(rows.length)} ${g?.dated ? 'recent observations' : 'observations'}, via ${a?.via}`);
     const list = h('div', { class: 'list' }, rows.slice(0, shown).map(item), rows.length > shown && h('button', { class: 'btn wide', onclick: () => { shown += 100; draw(); } }, 'Show more'),
       !here && g && !g.wait && !g.end && !g.error && rows.length > 0 && h('button', { class: 'btn wide', onclick: () => recent(false) }, 'Load more'),
@@ -291,7 +293,7 @@ export async function show(root, params) {
       !rows.length && waiting > 0 && loading(here ? 'Asking 19 archives…' : 'Asking the archive…'),
       st.agency === 'ISRO' && here && !waiting && !rows.length && h('button', { class: 'btn wide', onclick: () => { st.mode = 'by'; st.by = 'astrosat'; st.agency = ''; recent(true); } }, 'See where AstroSat has looked'),
       !waiting && capped?.length > 0 && rows.length <= shown && h('p', { class: 'dim pad' }, `Only the first results are shown for ${capped.join(', ')}. Narrow the radius to see the rest.`),
-      off && failed.length > 0 && !waiting && h('p', { class: 'dim pad' }, rows.length ? `These are answers saved earlier. ${n(failed.length)} of ${n(got.size)} archives could not be asked, because there is no connection.` : 'Without a connection the archives cannot be searched.'),
+      off && failed.length > 0 && !waiting && h('p', { class: 'dim pad' }, rows.length ? `${n(failed.length)} of ${n(got.size)} archives could not be asked, because there is no connection.` : 'Without a connection the archives cannot be searched.'),
       !off && failed.map(([id, x]) => h('p', { class: 'dim pad' }, `${archives.find((y) => y.id === id)?.name}: ${x.error}. `, h('button', { class: 'link', onclick: () => (here ? retry(id) : recent(!g.rows.length)) }, 'Try again'))));
     fill(panel, modes(), agencyRow, tools, status, list);
     list.scrollTop = scroll;
@@ -355,5 +357,5 @@ export async function show(root, params) {
   })()]);
   archives = list;
   if (!gone) { if (!archives.length && !off) fill(panel, failure('The list of archives did not load.', () => location.reload())); else apply(params); }
-  return { update: apply, leave() { gone = true; clearTimeout(settle); removeEventListener('offline', dropped); removeEventListener('online', returned); ctl?.abort(); paneCtl?.abort(); tools?.leave(); fill(stage); } };
+  return { update: apply, leave() { gone = true; clearTimeout(settle); fit.disconnect(); removeEventListener('offline', dropped); removeEventListener('online', returned); ctl?.abort(); paneCtl?.abort(); tools?.leave(); fill(stage); } };
 }
