@@ -31,8 +31,6 @@
 
 /* Brightness over time */
 .curve{display:grid;gap:10px;grid-template-columns:minmax(0,1fr);margin-top:8px;padding-top:16px;border-top:1px solid var(--line)}.curve:empty{display:none}.curve .note{padding:8px 0}.curve .num{text-align:left}
-/* The chart key marks a line series with class "line", which app.css also uses for the swipe divider; undo that here. */
-.curve .key i.line{position:static;background:none;margin:0}
 .curve .row{align-items:center;gap:8px 16px}.curve .chk{min-height:40px;font-size:15px}.curve .plotbox{cursor:pointer}.curve .key{font-size:13.5px}
 /* Beside a tall picture the list of changes stays in view while the page scrolls. */
 @media(min-width:901px){.found{position:sticky;top:68px;max-height:calc(100dvh - 80px);overflow-y:auto}}

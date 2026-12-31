@@ -41,6 +41,14 @@ test('angles and dates', () => {
 test('race returns the first success and reports a failure only when all fail', async () => {
   assert.equal(await race([async () => { throw new Error('a'); }, async () => 2], 5), 2);
   await assert.rejects(race([async () => { throw new Error('a'); }], 5), /a/);
+  // A failure starts the next candidate at once instead of waiting out the gap.
+  const t = Date.now();
+  assert.equal(await race([async () => { throw new Error('a'); }, async () => 'b'], 400), 'b');
+  assert.ok(Date.now() - t < 200);
+  // While the first is still working, the second waits its turn.
+  let started = false;
+  assert.equal(await race([async () => { await new Promise((r) => { setTimeout(r, 20); }); return 1; }, async () => { started = true; return 2; }], 300), 1);
+  assert.equal(started, false);
 });
 test('groups detector rows into one pointing', () => {
   const g = group([{ id: 'a1', group: 'a', preview: null }, { id: 'a2', group: 'a', preview: 'p' }, { id: 'b' }]);
