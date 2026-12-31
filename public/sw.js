@@ -110,7 +110,7 @@ const refuse = (error) => new Response(JSON.stringify({ error }), { status: 503,
 /** When the server wrote an answer. The browser itself also keeps answers for as long as the server allows, so one can be old without the worker having stored it. */
 const written = (r) => { const t = Date.parse(r.headers.get('date')); return t < Date.now() ? t : Date.now(); };
 /** Did this come from the server just now? The short-lived answers did for certain. */
-const live = (r) => !lasting(r) || Date.now() - written(r) < 30000;
+const live = (r) => !lasting(r) || Date.now() - written(r) < 10000;
 /** Tell the page about an answer, so that it can say how old it is (public/js/offline-boot.js). saved: when it was written, or null if just now. kept: it comes from the worker's store. */
 async function report(e, key, saved, kept) {
   const c = await self.clients.get(e.clientId), all = c?.type === 'window' ? [c] : await self.clients.matchAll({ type: 'window' });   // a page's own worker can ask as well

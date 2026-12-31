@@ -79,7 +79,7 @@ test('without the map that was asked for, shows one that is not black there', as
 test('says how old the answers on a page are', () => {
   const one = '2026-12-28T10:15:00.000Z', two = '2026-12-30T10:15:00.000Z';
   assert.equal(aged([], 'server'), null); assert.match(aged([one, one], 'server'), /server cannot be reached.*saved on December 28, 2026/); assert.match(aged([one, two], 'device'), /^No connection\. Some of .*oldest part on December 28, 2026/);
-  assert.match(aged([one], 'switch'), /^“Work offline” is on/); assert.match(aged([one], null), /^The connection is back/);
+  assert.match(aged([one], 'switch'), /^“Work offline” is on/); assert.match(aged([one], null), /^The connection is back/); assert.match(aged([one], 'device', true), /^The archive records on this page were saved on December 28/);
 });
 test('counts what is held for each part of a map', () => {
   const file = (o, p) => [tilePath(o, p, 'png'), 100], map = { min: 0, order: 8, frame: 'equatorial', overview: { depth: -1, want: 1 }, areas: [{ ...CEN, want: 8 }] }, here = tilesFor(CEN.ra, CEN.dec, 0.5, 8)[0];

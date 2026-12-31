@@ -94,10 +94,11 @@ export async function bestAt(maps, ra, dec, kind = null) {
 let server = null;   // how this app's own address did when last asked: null, 'failed' or 'slow'
 const older = new Map();   // address of an answer on this page that is not new -> { saved: when it was written, kept: the worker had stored it }
 const pageName = () => location.hash.replace(/^#\/?/, '').split('?')[0];
-/** The sentence for a page that shows old answers. dates: when they were saved. */
-export function aged(dates, why) {
+/** The sentence for a page that shows old answers. dates: when they were saved. sky: the page is the Sky page, where the map has a message and a date of its own. */
+export function aged(dates, why, sky = false) {
   if (!dates.length) return null;
   const [first, last] = [dates[0], dates.at(-1)].map((d) => new Date(d).toLocaleString('en', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }));
+  if (sky && why) return `${first === last ? `The archive records on this page were saved on ${first}` : `Some of the archive records on this page were saved earlier, the oldest on ${first}`}, so they may be out of date.`;
   const what = first === last ? `What you see here was saved on ${first}` : `Some of what you see here was saved earlier, the oldest part on ${first}`;
   return why ? `${why === 'switch' ? '“Work offline” is on.' : why === 'server' ? 'Deepfield’s server cannot be reached.' : 'No connection.'} ${what}, so it may be out of date.` : `The connection is back. ${what}.`;
 }
@@ -110,7 +111,7 @@ async function badge() {
   // Made once and then only filled, so that screen readers hear each new sentence.
   let strip = document.getElementById('offold'); if (!strip && bar) bar.after(strip = h('p', { id: 'offold', class: 'offold', role: 'status' }));
   // With a connection, an answer the browser held on to for a few minutes is nothing to mention.
-  const say = aged([...older.values()].filter((x) => x.kept || why).map((x) => x.saved).sort(), why) || ''; if (!strip || strip.dataset.say === say) return; strip.dataset.say = say;
+  const say = aged([...older.values()].filter((x) => x.kept || why).map((x) => x.saved).sort(), why, document.body.dataset.view === 'sky') || ''; if (!strip || strip.dataset.say === say) return; strip.dataset.say = say;
   fill(strip, say && h('span', null, say), say && !why && h('button', { onclick: () => location.reload() }, 'Load the latest'));
 }
 let soon = 0;
