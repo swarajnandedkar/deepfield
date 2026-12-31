@@ -92,12 +92,13 @@ function luck(pts, period, r2, k, trials) { let n = 0, from = -Infinity; for (co
 /** The busiest stretch of at most `span` days: over a century a star's period drifts and the turns no longer line up. */
 export function busiest(pts, span) { let best = [0, 0], a = 0; for (let b = 0; b < pts.length; b++) { while (pts[b][0] - pts[a][0] > span) a++; if (b - a > best[1] - best[0]) best = [a, b]; } return pts.slice(best[0], best[1] + 1); }
 const SIDEREAL = 1.0027379;   // turns of the Earth against the stars in one day
-const DAILY = [1, 1 / 2, 1 / 3, 1 / 4, 29.53, 365.25];   // the rhythms of observing: nights, the Moon, the seasons
+/** Is this the rhythm of observing: nights by the Sun or by the stars, or a half, a third or a quarter of one, the Moon, the seasons? A slow drift, seen once a night, looks like a period of almost exactly a day. */
+const rhythm = (f, T) => { const slip = Math.max(0.004, 3 / T); return [1, 2, 3, 4].some((k) => f > k - slip && f < k * SIDEREAL + slip) || [29.53, 365.25].some((d) => Math.abs(1 / f / d - 1) < Math.max(0.003, d / T)); };
 /**
  * The period that best explains a star's changes. series: one or more filters of the same star. Returns null for fewer than 20 usable points, otherwise
  * { period, digits, amplitude, r2, held, chance, n, days, cycles, convincing, why, epoch }: amplitude is the height of the fitted curve in magnitudes, r2 the share of
  * the changes it explains, held the share it predicts in measurements kept aside, chance roughly how often pure noise would do as well, why the reason when it is
- * not convincing, epoch the day of a brightest moment.
+ * not convincing, epoch the day of a brightest moment, rivals other periods that fit nearly as well because they differ by whole turns a day: [{ period, r2 }].
  * First a sine wave is tried at every period from `shortest` days up (a Lomb-Scargle periodogram); then the best few, with their halves and doubles, are
  * refined with a curve that can have a sharp rise or two dips.
  */
@@ -120,11 +121,11 @@ export function findPeriod(series, { shortest = 0.05, maxPoints = 500 } = {}) {
   const waves = pts.length > 90 ? 5 : pts.length > 45 ? 3 : 2, fmax = 1 / shortest, tried = [], base = pts.reduce((q, p) => q + p[1] * p[1], 0);
   const refine = (f) => { let best = { rss: Infinity, f }; for (const [half, n] of [[0.6 / T, 13], [0.06 / T, 9], [0.008 / T, 7]]) { const mid = best.f; for (let i = 0; i < n; i++) { const g = mid + ((i / (n - 1)) * 2 - 1) * half; if (g <= 1.5 / T) continue; const r = fit(pts, g, waves, bands); if (r.rss < best.rss) best = { ...r, f: g }; } } return best; };
   const list = new Set(); for (const [k] of peaks) { const f = f0 + k * step; for (const g of [f, f / 2, 2 * f, f / 3]) if (g > 2 / T && g < fmax * 1.05) list.add(+g.toFixed(9)); }
-  // Measurements made once a night fit a wrong period almost as well when it gains or loses a whole turn, or two, from one night to the next. So every
+  // Measurements made once a night fit a wrong period almost as well when it gains or loses one, two or three whole turns from one night to the next. So every
   // period that may win is tried against those partners too, by the Sun's day and by the stars' day, because a survey keeps partly to each.
-  const beats = (f) => [1, 2, SIDEREAL, 2 * SIDEREAL].flatMap((d) => [f + d, Math.abs(f - d)]).filter((g) => g > 2 / T && g < fmax * 1.05), add = (f) => { if (tried.some((t) => Math.abs(t.at - f) < 0.3 / T)) return; const q = { at: f, ...refine(f) }; tried.push(q); const k = overtone(q); if (k) { q.idle = true; if (k * q.f < fmax * 1.05) add(k * q.f); } };
+  const beats = (f) => [1, 2, 3, SIDEREAL, 2 * SIDEREAL, 3 * SIDEREAL].flatMap((d) => [f + d, Math.abs(f - d)]).filter((g) => g > 2 / T && g < fmax * 1.05), add = (f) => { if (tried.some((t) => Math.abs(t.at - f) < 0.3 / T)) return; const q = { at: f, ...refine(f) }; tried.push(q); const k = overtone(q); if (k) { q.idle = true; if (k * q.f < fmax * 1.05) add(k * q.f); } };
   /** When one overtone does nearly all the work, the curve is just k copies of a shorter one: returns k, or 0. */
-  const overtone = ({ x }) => { if (!x) return 0; const w = Array.from({ length: waves }, (_, j) => x[bands + 2 * j] ** 2 + x[bands + 2 * j + 1] ** 2), all = w.reduce((p, q) => p + q, 0), k = w.findIndex((v) => v > 0.9 * all); return k > 0 ? k + 1 : 0; };
+  const overtone = ({ x }) => { if (!x) return 0; const w = Array.from({ length: waves }, (_, j) => x[bands + 2 * j] ** 2 + x[bands + 2 * j + 1] ** 2), all = w.reduce((p, q) => p + q, 0), k = w.findIndex((v) => v > 0.85 * all); return k > 0 ? k + 1 : 0; };
   for (const f of list) add(f);
   const byFit = () => tried.filter((q) => !q.idle).sort((p, q) => p.rss - q.rss), slack = (rss) => rss * 1.12 + base * 0.002;
   /** A curve folded on twice the true period fits as well and looks like two copies side by side, so the longer one has to earn its place. */
@@ -137,7 +138,7 @@ export function findPeriod(series, { shortest = 0.05, maxPoints = 500 } = {}) {
   const { f, x } = best, period = 1 / f, r2 = 1 - best.rss / pts.reduce((q, p) => q + (p[1] - x[p[2]]) ** 2, 0), curve = (ph) => { let v = 0; for (let j = 0; j < waves; j++) v += x[bands + 2 * j] * Math.cos(2 * Math.PI * (j + 1) * ph) + x[bands + 2 * j + 1] * Math.sin(2 * Math.PI * (j + 1) * ph); return v; };
   let lo = Infinity, hi = -Infinity, at = 0; for (let i = 0; i < 400; i++) { const v = curve(i / 400); if (v < lo) { lo = v; at = i / 400; } if (v > hi) hi = v; }
   const filled = new Set(pts.map(([t]) => Math.floor(((t * f) % 1) * 10))).size, cycles = T / period, chance = luck(pts, period, r2, waves, M / 5);
-  const held = predicts(pts, f, Math.min(waves, Math.max(1, Math.floor(pts.length / 20))), bands), beat = DAILY.find((d) => Math.abs(period / d - 1) < Math.max(0.003, d / T)), why = chance > 1e-4 ? 'noise could look like this' : r2 < 0.45 ? 'it explains less than half of the changes' : held < 0.35 ? 'it cannot predict measurements that were kept aside, which is how irregular flickering behaves' : cycles < 4 ? 'the measurements cover fewer than four turns' : filled < 7 ? 'parts of the cycle were never measured' : beat ? 'it matches the rhythm of the observing nights, the Moon or the seasons' : null;
+  const held = predicts(pts, f, Math.min(waves, Math.max(1, Math.floor(pts.length / 20))), bands), beat = rhythm(f, T), why = chance > 1e-4 ? 'noise could look like this' : r2 < 0.45 ? 'it explains less than half of the changes' : held < 0.35 ? 'it cannot predict measurements that were kept aside, which is how irregular flickering behaves' : cycles < 4 ? 'the measurements cover fewer than four turns' : filled < 7 ? 'parts of the cycle were never measured' : beat ? 'it matches the rhythm of the observing nights, the Moon or the seasons' : null;
   const digits = Math.max(1, Math.min(7, Math.ceil(-Math.log10((period * period) / (T * 20)))));
   return { period, digits, amplitude: hi - lo, r2, held, chance, n: pts.length, days: T, cycles, convincing: !why, why, epoch: t0 + at * period, tried: tried.length, rivals: alias.map((q) => ({ period: 1 / q.f, r2: 1 - q.rss / pts.reduce((v, p) => v + (p[1] - q.x[p[2]]) ** 2, 0) })) };
 }

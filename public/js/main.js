@@ -17,7 +17,7 @@ export function parse() {
 }
 // The last few places looked at in the Sky, the Timeline or a check, so that the watch list can offer them.
 function remember(p) {
-  const ra = Number(p.get('ra')), dec = Number(p.get('dec')), name = p.get('t') || p.get('name'); if (!p.has('ra') || !p.has('dec') || !name || !(ra >= 0 && ra <= 360) || !(Math.abs(dec) <= 90)) return;
+  const ra = Number(p.get('ra')), dec = Number(p.get('dec')), name = p.get('t') || p.get('name'); if (!p.get('ra')?.trim() || !p.get('dec')?.trim() || !name || !(ra >= 0 && ra <= 360) || !(Math.abs(dec) <= 90)) return;
   store.set('here', [{ name: name.slice(0, 80), ra, dec }, ...[].concat(store.get('here', [])).filter((x) => x && Math.hypot(x.ra - ra, x.dec - dec) > 0.02)].slice(0, 4));
 }
 async function route() {
@@ -49,7 +49,7 @@ import('./offline-boot.js').then((o) => o.boot?.()).catch(() => {});
 import('./watch.js').then((w) => {
   const a = document.querySelector('nav a[href="#/hunt"]'), badge = h('span', { class: 'navcount', hidden: true });
   const count = () => { const k = w.counted(w.finds()); badge.hidden = !k; badge.textContent = k > 99 ? '99+' : String(k); a.setAttribute('aria-label', k ? `Hunt, ${k} watch list ${k === 1 ? 'finding' : 'findings'}` : 'Hunt'); };
-  a.append(' ', badge); count(); w.onChange(count); w.boot();
+  a.append(' ', badge); w.boot(); w.onChange(count); count();
 }).catch((e) => console.error('watch list', e));
 
 const live = document.getElementById('live');

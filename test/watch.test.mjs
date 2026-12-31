@@ -1,7 +1,7 @@
 // The watch list: what is due, which images are compared, what is kept or set aside, and a whole check against stand-in answers. Offline.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tidyPlaces, parseImport, same, due, inWindow, choosePair, sift, siftAlerts, mergeFinds, groupFinds, counted, newsText, mark, classWords, checkPlace, STARTERS } from '../public/js/watch.js';
+import { tidyPlaces, parseImport, mergePlaces, same, due, inWindow, choosePair, sift, siftAlerts, rings, mergeFinds, tidyFinds, groupFinds, counted, newsText, mark, classWords, checkPlace, addPlace, places, finds, record, noRoom, dismiss, prefs, STARTERS } from '../public/js/watch.js';
 import { tiles, apart, comparePlace } from '../public/js/watch-worker.js';
 
 const at = { ra: 210.8023, dec: 54.349 }, DEG = Math.PI / 180;
@@ -13,6 +13,17 @@ test('places from a file are checked, trimmed and never doubled', () => {
 });
 test('only places checked too long ago are due, the longest ago first', () => {
   const now = Date.parse('2026-12-31T12:00:00Z'), p = (id, last) => ({ id, last }); assert.deepEqual(due([p('a', '2026-12-31T06:00:00Z'), p('b', '2026-12-29T00:00:00Z'), p('c', null)], 24, now).map((x) => x.id), ['c', 'b']); assert.deepEqual(due([p('c', null)], 0, now), []);
+  assert.deepEqual(due([p('d', '2028-01-01T00:00:00Z'), p('a', '2026-12-31T06:00:00Z')], 24, now).map((x) => x.id), ['d']);   // written while the clock was wrong
+});
+test('importing never pushes out a place of the person’s own, and says what did not fit', () => {
+  const own = tidyPlaces(Array.from({ length: 15 }, (_, i) => ({ name: `mine ${i}`, ra: i, dec: 0 }))), got = parseImport(JSON.stringify({ places: [{ name: 'mine too', ra: 3, dec: 0, last: '2026-12-01T00:00:00Z', marks: { alerts: '2026-12-01' } }, ...Array.from({ length: 50 }, (_, i) => ({ name: `new ${i}`, ra: 100 + i, dec: 10, last: '2028-01-01T00:00:00Z' }))] }));
+  assert.ok(got.every((p) => p.last === null && !Object.keys(p.marks).length)); const m = mergePlaces(own, got); assert.deepEqual([m.added, m.had, m.left, m.list.length], [45, 1, 5, 60]); assert.deepEqual(m.list.slice(0, 15), own); assert.equal(m.list[15].name, 'new 0');
+  assert.deepEqual([mergePlaces(m.list, got.slice(-1)).left, mergePlaces(m.list, got.slice(-1)).list.length], [1, 60]); assert.equal(new Set(mergePlaces(own, [{ ...got[5], id: own[0].id }]).list.map((p) => p.id)).size, 16);
+});
+test('damaged entries in storage are passed over', () => {
+  const ok = { id: 'alert:1:p', place: 'p', kind: 'alert', name: 'M 101', title: 'New alert 1', text: 'x', found: '2026-12-01T00:00:00Z', ra: 1, dec: 2 };
+  assert.deepEqual(tidyFinds([null, 7, 'x', {}, { ...ok, found: 'never' }, { ...ok, ra: null }, { ...ok, known: 5, pics: { before: 'x' }, href: 'javascript:alert(1)' }]).map((f) => [f.id, f.known, f.pics, f.href]), [['alert:1:p', null, null, null]]); assert.deepEqual(tidyFinds(null), []); assert.deepEqual(tidyFinds({ a: 1 }), []);
+  const [p] = tidyPlaces([{ name: 'a', ...at, report: { at: '2026-12-01T00:00:00Z', lines: [null, 4, { text: 5 }, { k: 'alerts', text: 'fine', bad: 1 }] }, marks: [1] }]); assert.deepEqual(p.report.lines, [{ k: 'alerts', text: 'fine', bad: true }]); assert.deepEqual(p.marks, {}); assert.equal(tidyPlaces([{ ...at, report: { lines: [] } }])[0].report, null);
 });
 const img = (id, date, family = 'red', res = 2) => ({ id: `ztf:${id}`, date, family, res, from: +date.slice(0, 4), telescope: 'Zwicky Transient Facility' });
 test('the comparison takes the colour with the newest night and an older image from before the last check', () => {
@@ -25,7 +36,10 @@ test('the comparison takes the colour with the newest night and an older image f
 test('camera hits and changes that a second night does not show are set aside', () => {
   const r = sift([{ kind: 'new', sharp: true, nights: 1, snr: 90 }, { kind: 'new', sharp: false, nights: 1, snr: 20 }, { kind: 'new', sharp: false, nights: 2, snr: 15 }, { kind: 'brighter', nights: 1, snr: 50 }, { kind: 'gone', nights: null, snr: 50 }, { kind: 'fainter', nights: 2, snr: 5 }]);
   assert.deepEqual(r.keep.map((i) => [i.kind, i.nights, i.snr]), [['new', 2, 15], ['fainter', 2, 5], ['new', 1, 20]]); assert.deepEqual(r.aside, { sharp: 1, once: 2 });
-  const a = siftAlerts([{ id: 'a', fresh: true, class: 'bogus', detections: 1 }, { id: 'b', fresh: true, class: 'SNII', detections: 9 }, { id: 'c', fresh: true, detections: 1 }, { id: 'd', fresh: false }]); assert.deepEqual([a.tell.length, a.junk.length, a.active.length], [2, 1, 1]);
+  const seen = (id, first, x) => ({ id, first, detections: 1, sep: 10, ...x }), a = siftAlerts([seen('a', '2026-06-02T00:00:00', { class: 'bogus' }), seen('b', '2026-06-02T00:00:00', { class: 'SNII', detections: 9 }), seen('c', '2026-06-02T00:00:00', { class: null }), seen('d', '2026-05-30T00:00:00', { detections: 60 }), seen('e', '2026-06-02T00:00:00', { class: 'asteroid', detections: 3 }), seen('f', '2026-06-02T00:00:00', { unjudged: true }), seen('g', '2026-06-02T00:00:00', { detections: 9 }), seen('h', '2026-05-30T00:00:00', { sep: 500, detections: 5 })], { bounds: [[90, '2026-06-01T00:00:00Z'], [600, '2026-05-20T00:00:00Z']], told: new Set(['g']) });
+  assert.deepEqual(Object.fromEntries(Object.entries(a).map(([k, l]) => [k, l.map((x) => x.id).join('')])), { tell: 'bceh', junk: 'a', unsure: 'f', active: 'd', again: 'g' });
+  // A place made wider starts afresh in its outer part only; one made narrower remembers.
+  const now = Date.parse('2026-06-30T00:00:00Z'), t = '2026-06-10T00:00:00Z', s0 = '2026-05-31T00:00:00Z'; assert.deepEqual(rings(null, 90, s0, now), { bounds: [[90, s0]], grown: false }); assert.deepEqual(rings([[90, t]], 90, s0, now), { bounds: [[90, t]], grown: false }); assert.deepEqual(rings([[90, t]], 600, s0, now), { bounds: [[90, t], [600, s0]], grown: true }); assert.deepEqual(rings([[90, t], [600, s0]], 300, t, now), { bounds: [[90, t], [300, s0]], grown: false }); assert.deepEqual(rings([[90, '2028-01-01T00:00:00Z'], null], 90, s0, now), { bounds: [[90, s0]], grown: false });
   assert.match(classWords({ class: 'SNII', probability: 0.17 }), /ALeRCE’s classifier, a computer program.*only 17% sure/); assert.match(classWords({}), /not settled/);
 });
 test('findings: merged by spot, told once, dismissed for good, and counted once for each spot', () => {
@@ -33,7 +47,9 @@ test('findings: merged by spot, told once, dismissed for good, and counted once 
   assert.equal(first.added.length, 3); assert.equal(counted(first.list), 1); assert.equal(groupFinds(first.list).length, 2);
   // The same change measured half an arcsecond away is the same change, and new images add up.
   const again = mergeFinds(first.list, [f('change:p:2', 'change', { ra: 210.9109, found: '2026-12-09T00:00:00Z' }), f('images:p', 'images', { news: true, count: 2, by: 'the X', newest: '2026-12-08' })]); assert.equal(again.added.length, 0); assert.equal(again.list.length, 3); assert.match(again.list.find((x) => x.news).text, /^5 new images from the X/); assert.equal(again.list.find((x) => x.kind === 'change').found, '2026-12-01T00:00:00Z');
-  const gone = mergeFinds([], [f('change:p:3', 'change'), f('images:p', 'images', { news: true, count: 1 })], [f('change:p:1', 'change')]); assert.deepEqual(gone.added.map((x) => x.kind), ['images']); assert.match(newsText({ kind: 'obs', count: 1, by: 'Hubble' }), /^1 new observation from Hubble$/); assert.notEqual(mark('a|b'), mark('a|c'));
+  const gone = mergeFinds([], [f('change:p:3', 'change'), f('images:p', 'images', { news: true, count: 1 })], [f('change:p:1', 'change')]); assert.deepEqual(gone.added.map((x) => x.kind), ['images']); assert.match(newsText({ kind: 'obs', count: 1, by: 'Hubble' }), /^1 new observation from Hubble$/);
+  // A check repeated from the same starting point finds the same news again and must not add it up twice.
+  const news = (count, since) => f('images:p', 'images', { news: true, count, by: 'the X', since }), twice = mergeFinds(mergeFinds(mergeFinds([], [news(3, 'a')]).list, [news(3, 'a')]).list, [news(4, 'a')]).list; assert.equal(twice[0].count, 4); assert.equal(mergeFinds(mergeFinds(twice, [news(2, 'b')]).list, [news(2, 'b')]).list[0].count, 6); assert.notEqual(mark('a|b'), mark('a|c'));
 });
 test('a wide place is compared in squares that cover it', () => {
   assert.equal(tiles(at, 12).list.length, 1); assert.equal(tiles(at, 3).width, 8); const t = tiles(at, 40); assert.equal(t.width, 20); assert.equal(t.list.length, 4); assert.ok(Math.abs(apart(t.list[0], t.list[1]) - 600) < 2 && Math.abs(apart(t.list[0], t.list[2]) - 600) < 2);
@@ -87,4 +103,62 @@ test('a watched star in outburst is told once, with its range and how many measu
   globalThis.fetch = standIn([], { history: (p) => ({ state: 'ok', series: p.get('source') === 'ztf' ? [{ source: 'ZTF data release', band: 'g', points }] : [] }) });
   const r = await checkPlace(place, { parts: ['star'], until: '2019-08-25T00:00:00Z' }), f = r.finds[0]; assert.equal(f.kind, 'star'); assert.match(f.title, /brighter than usual/); assert.match(f.text, /usual range of 17\.\d\d to 17\.\d\d, set by 60 earlier measurements\. All of the last three nights agree/);
   const next = await checkPlace({ ...place, last: '2019-08-23T00:00:00Z', marks: { star: T - 1 } }, { parts: ['star'], until: '2019-08-25T00:00:00Z' }); assert.equal(next.finds[0].id, f.id); const idle = await checkPlace({ ...place, last: '2019-08-25T00:00:00Z', marks: { star: T } }, { parts: ['star'], until: '2019-08-26T00:00:00Z' }); assert.equal(idle.finds.length, 0); assert.match(idle.lines[0].text, /Nothing newer has been published/);
+});
+
+// ---------- One place checked again and again ----------
+
+const DAY = 864e5, iso = (t) => new Date(t).toISOString();
+/** Run checks one after the other, as the engine does, each remembering what the last one left. change(day, place) may alter the place in between. */
+async function patrol(start, days, answers, { parts = ['alerts'], change = (d, p) => p, compare = async () => ({ ...found, items: [] }), every = 1 } = {}) {
+  let [place] = tidyPlaces([{ name: 'M 101', ...at, width: 12 }]); const out = [], T = Date.parse(start);
+  for (let d = 0; d < days; d += every) { const now = T + d * DAY, asked = []; globalThis.fetch = standIn(asked, answers(now, d)); place = change(d, place); const r = await checkPlace(place, { parts, compare, clock: now }); out.push({ d, ...r, asked, line: r.lines.map((l) => l.text).join(' ') }); place = { ...place, last: r.until, marks: JSON.parse(JSON.stringify(r.marks)) }; }
+  return out;
+}
+/** ALeRCE as lib/known.mjs passes it on: objects whose last alert falls in the window, and those asked for by name. */
+const broker = (objects, asked = []) => (now) => ({ newalerts: (p) => { asked.push(p.get('also')); const from = Date.parse(`${p.get('since')}Z`), also = (p.get('also') || '').split(','); return { capped: false, items: objects.map((o) => { const t = o.nights.filter((x) => x <= now); return t.length && { id: o.id, ra: at.ra, dec: at.dec, sep: o.sep || 5, first: iso(t[0]).slice(0, 19), last: iso(t.at(-1)).slice(0, 19), detections: t.length, url: '' }; }).filter((x) => x && (Date.parse(`${x.last}Z`) >= from || also.includes(x.id))) }; }, alertclass: (p) => Object.fromEntries(p.get('ids').split(',').map((i) => [i, objects.find((o) => o.id === i)]).map(([i, o]) => [i, o.class(o.nights.filter((x) => x <= now).length)]).filter(([, c]) => c)), known: () => ({ objects: [], stars: [], variables: [], alerts: [], galaxies: [], gone: [], transients: [], services: [{ name: 'ALeRCE', state: 'ok' }, { name: 'SIMBAD', state: 'ok' }] }) });
+test('a supernova first taken for an asteroid is told once it is seen often enough, and only once', async () => {
+  const T = Date.parse('2026-06-10T00:00:00Z'), young = { id: 'ZTF26aaaaaaa', nights: [0, 6, 8, 10, 13].map((d) => T + d * DAY), class: (n) => ({ class: n < 3 ? 'asteroid' : 'SNIa', probability: 0.8 }) }, old = { id: 'ZTF18bbbbbbb', nights: Array.from({ length: 99 }, (_, i) => T + (i * 2 - 180) * DAY), class: () => ({ class: 'QSO', probability: 0.9 }) };
+  const days = await patrol('2026-06-10T01:00:00Z', 20, broker([young, old])), told = days.filter((r) => r.finds.length); assert.deepEqual(told.map((r) => r.d), [8]); assert.equal(told[0].finds[0].title, 'New alert ZTF26aaaaaaa'); assert.match(told[0].line, /^1 new alert worth a look since Jun 1\d?, 2026\.|^1 new alert worth a look since Jun 9, 2026\./);
+  assert.match(days[0].line, /1 alert seen only once or twice was set aside.*judged again/); for (const r of days) assert.match(r.line, /1 source already known for flickering was active again/); assert.ok(!days.some((r) => /2 sources already known/.test(r.line))); assert.match(days[10].line, /1 alert you were told about before was active again/);
+  // The look-back: each check asks for a few days before the last one, never for days still to come.
+  assert.match(days[1].line, /since Jun 6, 2026/); assert.ok(days.every((r) => Date.parse(r.marks.alerts) < Date.parse(r.until)));
+});
+test('more new alerts than fit are counted, and the rest follow at the next checks', async () => {
+  const T = Date.parse('2026-06-10T00:00:00Z'), many = Array.from({ length: 20 }, (_, i) => ({ id: `ZTF26aaaaaa${String.fromCharCode(97 + i)}`, nights: Array.from({ length: 3 + i }, (_, k) => T - (k + 1) * 3600e3).reverse(), class: () => ({ class: 'SNIa', probability: 0.9 }) })), also = [], days = await patrol('2026-06-10T01:00:00Z', 40, broker(many, also), { every: 10 });
+  assert.deepEqual(days.map((r) => r.finds.length), [8, 8, 4, 0]); assert.equal(new Set(days.flatMap((r) => r.finds.map((f) => f.id))).size, 20); assert.match(days[0].line, /20 new alerts worth a look.*Only the 8 seen most often are listed; the other 12 will follow at the next checks/); assert.equal(days[0].finds[0].title, 'New alert ZTF26aaaaaat'); assert.equal(also[1].split(',').length, 12);
+  assert.match(days[2].line, /^4 new alerts/); assert.ok(!/listed/.test(days[2].line));
+});
+test('when the classifier does not answer, what was seen once is held back and judged next time', async () => {
+  const T = Date.parse('2026-06-10T00:00:00Z'), b = broker([{ id: 'ZTF26aaaaaaa', nights: [T - DAY], class: () => ({ class: 'VS', probability: 0.9 }) }, { id: 'ZTF26bbbbbbb', nights: [T - DAY], class: () => ({ class: 'asteroid', probability: 0.9 }) }]), days = await patrol('2026-06-10T01:00:00Z', 30, (now, d) => ({ ...b(now), ...(d ? {} : { alertclass: () => null }) }), { every: 10 });
+  assert.deepEqual(days.map((r) => r.finds.length), [0, 1, 0]); assert.match(days[0].line, /2 alerts seen only once or twice could not be judged/); assert.match(days[1].finds[0].title, /aaaaaaa/); assert.deepEqual(days[1].marks.held, []);
+});
+test('a comparison that failed is made up for, and one that worked is not repeated', async () => {
+  const all = [img('n0', '2026-05-10'), img('n1', '2026-06-01'), img('n2', '2026-06-20')], seen = [], b = (now) => ({ epochs: (p) => ({ items: p.get('source') !== 'ztf' ? [] : p.get('year') ? all.filter((e) => Date.parse(e.date) < now - 5 * DAY) : [img('y25', '2025-04-01'), img('n0', '2026-05-10')] }) }); let down = false;
+  const days = await patrol('2026-05-20T00:00:00Z', 50, (now, d) => { down = d === 20; return b(now); }, { parts: ['images'], every: 10, compare: async (j) => { seen.push(j.fresh.map((e) => e.date)); if (down) throw new Error('irsa.ipac.caltech.edu gave no answer within 25 s'); return { ...found, a: j.older[0], b: j.fresh[0], items: [] }; } });
+  assert.deepEqual(days.map((r) => r.marks.compared), ['2026-05-10', '2026-05-10', '2026-05-10', '2026-06-01', '2026-06-20']); assert.deepEqual(seen, [['2026-05-10'], ['2026-06-01'], ['2026-06-01'], ['2026-06-20']]); assert.equal(days[2].marks.images, '2026-06-01'); assert.ok(days[2].lines.some((l) => l.bad && l.k === 'compare')); assert.match(days[3].line, /No new image since Jun 1.*no possible change/);
+  // Images that show too little of the place are not fetched over and over.
+  let n = 0; const blank = await patrol('2026-06-10T00:00:00Z', 2, b, { parts: ['images'], compare: async () => { n++; return null; } }); assert.equal(n, 1); assert.match(blank[0].line, /too little of this place/);
+});
+test('a place made wider brings no false news from the archives, and one that did not answer is caught up with', async () => {
+  const rows = (r) => Array.from({ length: r > 0.2 ? 60 : 3 }, (_, i) => ({ id: `o${i}`, start: '2015-01-01T00:00:00', mission: 'Hubble' })), late = { id: 'released', start: '2016-01-01T00:00:00', mission: 'Hubble' }, missed = { id: 'missed', start: '2026-06-13T00:00:00', mission: 'Hubble' };
+  const days = await patrol('2026-06-10T00:00:00Z', 7, (now, d) => ({ archives: () => [{ id: 'hst', name: 'Hubble' }], observe: (p) => (d === 3 ? null : { rows: [...rows(+p.get('r')), ...(d >= 2 ? [late] : []), ...(d >= 3 ? [missed] : [])] }) }), { parts: ['observations'], change: (d, p) => (d === 5 ? { ...p, width: 40 } : d === 6 ? { ...p, width: 3 } : p) });
+  assert.deepEqual(days.map((r) => r.finds[0]?.count || 0), [0, 0, 1, 0, 1, 0, 0]); assert.match(days[2].line, /1 older one newly made public/); assert.match(days[3].line, /No answer from Hubble/); assert.match(days[4].line, /1 new observation since/); assert.ok(!/newly made public/.test(days[5].line + days[6].line));
+});
+
+// ---------- What is kept in the browser ----------
+
+test('findings are stored before the place moves on; without room the oldest pictures go first, then the person is told', async () => {
+  const box = new Map(); let room = Infinity; const size = (k, v) => [...box].reduce((t, [a, b]) => t + (a === k ? 0 : a.length + b.length), k.length + v.length);
+  globalThis.localStorage = { getItem: (k) => box.get(k) ?? null, setItem(k, v) { if (size(k, String(v)) > room) throw new Error('QuotaExceededError'); box.set(k, String(v)); }, removeItem: (k) => box.delete(k) };
+  try {
+    const p = addPlace({ name: 'M 101', ...at, width: 12 }), pic = `data:image/png;base64,${'A'.repeat(3000)}`, find = (i, x = {}) => ({ id: `alert:${i}:${p.id}`, place: p.id, kind: 'alert', name: 'M 101', title: `New alert ${i}`, text: 'x'.repeat(100), found: iso(Date.parse('2026-12-01') + i * DAY), ra: at.ra + i, dec: at.dec, ...x }), check = (list, n) => ({ finds: list, lines: [{ k: 'alerts', text: 'told' }], marks: { alerts: `2026-12-${10 + n}T00:00:00Z` }, until: `2026-12-${14 + n}T00:00:00Z` });
+    assert.equal(record(p.id, check([find(1, { pics: { before: pic, after: pic, a: '2026-01-01', b: '2026-02-01' } })], 1)).length, 1); assert.equal(noRoom(), false); assert.ok(finds()[0].pics); assert.equal(places()[0].marks.alerts, '2026-12-11T00:00:00Z');
+    // Room for words but not for the pictures.
+    room = size('x', '') + 1500 - 5000; record(p.id, check([find(2)], 2)); assert.equal(noRoom(), false); assert.deepEqual(finds().map((f) => [f.id.split(':')[1], f.pics]), [['2', null], ['1', null]]); assert.equal(places()[0].marks.alerts, '2026-12-12T00:00:00Z');
+    // No room at all: still shown, not taken for told, and said.
+    room = size('x', '') + 40; record(p.id, check([find(3), find(4)], 3)); assert.equal(noRoom(), true); assert.equal(finds().length, 4); assert.equal(JSON.parse(box.get('deepfield:watch:finds')).length, 2); assert.equal(places()[0].marks.alerts, '2026-12-12T00:00:00Z'); assert.equal(places()[0].last, '2026-12-17T00:00:00Z');
+    // Room again: the next check tells them again without doubling them, and moves on.
+    room = Infinity; assert.equal(record(p.id, check([find(3), find(4)], 4)).length, 0); assert.equal(noRoom(), false); assert.equal(JSON.parse(box.get('deepfield:watch:finds')).length, 4); assert.equal(places()[0].marks.alerts, '2026-12-14T00:00:00Z'); dismiss([find(3).id]); assert.equal(finds().length, 3);
+    box.set('deepfield:watch:finds', '[null]'); assert.deepEqual(finds(), []); box.set('deepfield:watch:prefs', '"x"'); assert.deepEqual(prefs(), { every: 24, notify: false });
+  } finally { delete globalThis.localStorage; }
 });

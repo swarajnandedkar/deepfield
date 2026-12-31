@@ -18,25 +18,31 @@ export const STARTERS = [
   { name: 'BL Lacertae', ra: 330.6804, dec: 42.2778, width: 3, star: true, why: 'A black hole that flares without warning, bright enough to follow' },
 ];
 const MOST = 60, KEEP = 200, DAY = 864e5;
+const LISTED = 8, HELD = 60;   // new alerts told in one check, and how many more are remembered for the next ones
 
 // ---------- Small pure helpers (tested in test/watch.test.mjs) ----------
 
 const id = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 /** Places from storage or a file, with anything unusable dropped and every value brought into range. */
 export function tidyPlaces(list) {
-  const out = []; for (const p of Array.isArray(list) ? list : []) {
+  const out = [], said = (r) => (r && Array.isArray(r.lines) && Number.isFinite(Date.parse(r.at)) ? { at: r.at, seconds: Number(r.seconds) || 0, lines: r.lines.filter((x) => x && typeof x.text === 'string').map(({ k, bad, text }) => ({ k: String(k || ''), text, ...(bad ? { bad: true } : {}) })) } : null);
+  for (const p of Array.isArray(list) ? list : []) {
     const ra = Number(p?.ra), dec = Number(p?.dec), last = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : null); if (p?.ra === null || p?.ra === '' || !Number.isFinite(ra) || !Number.isFinite(dec) || ra < 0 || ra > 360 || Math.abs(dec) > 90) continue;
-    const q = { id: typeof p.id === 'string' && /^\w{4,20}$/.test(p.id) ? p.id : id(), name: String(p.name || `${ra.toFixed(4)}, ${dec.toFixed(4)}`).slice(0, 80), ra: ra % 360, dec, width: Math.max(1, Math.min(60, Number(p.width) || 12)), star: Boolean(p.star), added: last(p.added) || new Date().toISOString(), last: last(p.last), marks: p.marks && typeof p.marks === 'object' ? p.marks : {}, report: p.report && Array.isArray(p.report.lines) ? p.report : null };
+    const q = { id: typeof p.id === 'string' && /^\w{4,20}$/.test(p.id) ? p.id : id(), name: String(p.name || `${ra.toFixed(4)}, ${dec.toFixed(4)}`).slice(0, 80), ra: ra % 360, dec, width: Math.max(1, Math.min(60, Number(p.width) || 12)), star: Boolean(p.star), added: last(p.added) || new Date().toISOString(), last: last(p.last), marks: p.marks && typeof p.marks === 'object' && !Array.isArray(p.marks) ? p.marks : {}, report: said(p.report) };
     if (!out.some((x) => x.id === q.id || same(x, q))) out.push(q);
   }
   return out.slice(0, MOST);
 }
 /** Two entries for one place: centres within a tenth of the width of each other, and widths alike. */
 export const same = (a, b) => apart(a, b) < Math.max(5, Math.min(a.width, b.width) * 6) && Math.max(a.width, b.width) / Math.min(a.width, b.width) < 1.3;
-/** Read an exported file. */
-export function parseImport(text) { let d; try { d = JSON.parse(text); } catch { throw new Error('This is not a watch list file'); } const list = tidyPlaces(d.places || d); if (!list.length) throw new Error('No places were found in this file'); return list.map((p) => ({ ...p, report: null })); }
+/** Read an exported file. When a place was last checked is the business of the browser that checked it, so that is not taken over. */
+export function parseImport(text) { let d; try { d = JSON.parse(text); } catch { throw new Error('This is not a watch list file'); } const list = tidyPlaces(d?.places || d); if (!list.length) throw new Error('No places were found in this file'); return list.map((p) => ({ ...p, last: null, marks: {}, report: null })); }
+/** Put imported places after the person's own, up to the limit. Returns { list, added, had, left }: left counts those that did not fit. */
+export function mergePlaces(own, got) { const list = [...own]; let added = 0, had = 0, left = 0; for (const p of got) { if (list.some((x) => same(x, p))) had++; else if (list.length >= MOST) left++; else { list.push(list.some((x) => x.id === p.id) ? { ...p, id: id() } : p); added++; } } return { list, added, had, left }; }
+/** A stored time, unless it lies in the future because a clock was wrong when it was written. */
+const past = (t, now) => { const v = typeof t === 'string' ? Date.parse(t) : NaN; return Number.isFinite(v) && v <= now + 6e4 ? v : null; };
 /** Which places are due: never checked, or last checked longer ago than the chosen number of hours. Oldest first. */
-export const due = (places, hours, now = Date.now()) => (hours > 0 ? places.filter((p) => !p.last || now - Date.parse(p.last) > hours * 3600e3).sort((a, b) => (Date.parse(a.last) || 0) - (Date.parse(b.last) || 0)) : []);
+export const due = (places, hours, now = Date.now()) => (hours > 0 ? places.map((p) => [p, past(p.last, now)]).filter(([, t]) => t === null || now - t > hours * 3600e3).sort((a, b) => (a[1] || 0) - (b[1] || 0)).map(([p]) => p) : []);
 /** Dated images taken after `since` and up to `until` (days as YYYY-MM-DD). */
 export const inWindow = (list, since, until) => list.filter((e) => e.date && (!since || e.date > since) && (!until || e.date <= until));
 /**
@@ -63,15 +69,37 @@ export function sift(items) {
   return { keep: keep.sort((a, b) => (b.nights || 0) - (a.nights || 0) || b.snr - a.snr), aside };
 }
 const JUNK = /^(bogus|asteroid|satellite)$/i;
-/** Split new survey alerts into those worth telling and those the survey's own classifier takes for asteroids, satellites or camera flaws. */
-export function siftAlerts(items) { const fresh = items.filter((x) => x.fresh), junk = fresh.filter((x) => JUNK.test(x.class || '') && x.detections < 3); return { tell: fresh.filter((x) => !junk.includes(x)), junk, active: items.filter((x) => !x.fresh) }; }
+const utc = (t) => Date.parse(/Z$/.test(t || '') ? t : `${t}Z`);
+/**
+ * From when an object counts as new, by its distance from the centre. rings: [[radius in arcseconds, ISO time], ...] from the inside out. A place that was made
+ * wider has been watched for less long in its outer part. Returns { bounds, grown }: the rings for a radius of r, with one that starts
+ * at `start` added when the place has grown.
+ */
+export function rings(old, r, start, now = Date.now()) {
+  const list = (Array.isArray(old) ? old : []).filter((x) => Array.isArray(x) && x[0] > 0 && past(x[1], now) !== null), reach = list.find(([x]) => x >= r);
+  return { bounds: [...list.filter(([x]) => x < r), [r, reach ? reach[1] : start]], grown: list.length > 0 && !reach };
+}
+/**
+ * Sort survey alerts. An object is new when it was first seen after the watch on that part of the sky began and has not been told yet, however old it is by now: the
+ * classifier often takes the first alerts of a real supernova for an asteroid or a flaw, so what was set aside is judged again each time it is seen.
+ * bounds: from rings(); told: identifiers told before. Returns { tell, junk, unsure, active, again }: junk was seen only once or twice and looks like an asteroid, a
+ * satellite or a flaw; unsure was seen only once or twice and could not be judged; active was there before the watch began; again was told before.
+ */
+export function siftAlerts(items, { bounds = [], told = new Set() } = {}) {
+  const born = (x) => Date.parse((bounds.find(([r]) => !(x.sep > r)) || bounds.at(-1) || [0, 0])[1]) || 0, out = { tell: [], junk: [], unsure: [], active: [], again: [] };
+  for (const x of items) (told.has(x.id) ? out.again : !(utc(x.first) >= born(x)) ? out.active : x.detections < 3 && JUNK.test(x.class || '') ? out.junk : x.detections < 3 && x.unjudged ? out.unsure : out.tell).push(x);
+  return out;
+}
 /**
  * Add new findings to the list. A finding with the same id, or a change at the same spot, replaces the old one but keeps its first date;
  * one that was dismissed stays away. dismissed: [{ id, place, kind, ra, dec }]. Returns { list, added }.
  */
 export function mergeFinds(list, fresh, dismissed = []) {
   const match = (a, b) => a.id === b.id || (a.place === b.place && a.kind === b.kind && a.kind === 'change' && apart(a, b) < 4), out = [...list], added = [];
-  for (const f of fresh) { const k = out.findIndex((x) => match(x, f)); if (k >= 0) { out[k] = { ...f, found: out[k].found, count: f.news ? (out[k].count || 0) + (f.count || 0) : f.count, since: out[k].since || f.since }; if (f.news) out[k].text = newsText(out[k]); } else if (f.news || !dismissed.some((d) => match(d, f))) { out.push(f); added.push(f); } }
+  for (const f of fresh) { const k = out.findIndex((x) => match(x, f)); if (k >= 0) {
+      // News adds up from check to check, but a check that is repeated from the same starting point counts the same things again.
+      const old = out[k], before = f.news ? (old.from && old.from === f.since ? old.before || 0 : old.count || 0) : 0; out[k] = { ...f, found: old.found, since: old.since || f.since, ...(f.news ? { count: before + (f.count || 0), before, from: f.since } : {}) }; if (f.news) out[k].text = newsText(out[k]);
+    } else if (f.news || !dismissed.some((d) => match(d, f))) { out.push(f.news ? { ...f, before: 0, from: f.since } : f); added.push(f); } }
   return { list: out.sort((a, b) => b.found.localeCompare(a.found)).slice(0, KEEP), added };
 }
 /** News items (new images, new observations) are counts that grow until dismissed. */
@@ -94,35 +122,51 @@ const VERB = { new: 'A new light', gone: 'Something vanished', moved: 'Something
 const rest = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 const attempt = async (lines, k, fn) => { try { return await fn(); } catch (e) { if (e.name === 'AbortError') throw e; lines.push({ k, bad: true, text: e.message }); return null; } };
 /**
- * Look for what is new at a place. since, until: ISO times; without them, since is what the place remembers from its last check and until is now.
+ * Look for what is new at a place. since, until: ISO times, to rehearse an old date; without them, since is what the place remembers from its last check and until is
+ * now (clock, in milliseconds).
  * compare: the image comparison (a worker in the browser). parts: which of alerts, images, star and observations to do.
  * Returns { finds, lines, marks, until }: lines are one-sentence reports, those with bad: true for what could not be checked; marks is what to remember for next time.
  */
-export async function checkPlace(place, { since, until, signal, step = () => {}, compare = comparePlaceAway, parts = ['alerts', 'images', 'star', 'observations'] } = {}) {
-  const now = until || new Date().toISOString(), marks = { ...place.marks }, first = !since && !place.last, from = (k, back = 30) => since || marks[k] || new Date(Date.parse(now) - back * DAY).toISOString(), lines = [], finds = [], today = now.slice(0, 10), at = { ra: place.ra, dec: place.dec }, r = place.width * 30, base = { place: place.id, name: place.name, found: new Date().toISOString() };
+export async function checkPlace(place, { since, until, clock: at0 = Date.now(), signal, step = () => {}, compare = comparePlaceAway, parts = ['alerts', 'images', 'star', 'observations'] } = {}) {
+  const now = until || new Date(at0).toISOString(), clock = Date.parse(now), marks = { ...place.marks }, first = !since && !place.last, back = new Date(clock - 30 * DAY).toISOString(), kept = (k) => (past(marks[k], clock) === null ? null : marks[k]), from = (k) => since || kept(k) || back, lines = [], finds = [], today = now.slice(0, 10), at = { ra: place.ra, dec: place.dec }, r = place.width * 30, base = { place: place.id, name: place.name, found: new Date().toISOString() };
   const link = (x, w, extra = {}) => `#/timeline?${new URLSearchParams({ t: place.name, ra: x.ra, dec: x.dec, w, ...extra })}`;
 
   if (parts.includes('alerts')) await attempt(lines, 'alerts', async () => {
-    step('Asking for new survey alerts'); const a = from('alerts'), d = await api('newalerts', { ...at, r: r.toFixed(1), since: a.slice(0, 16), until: now.slice(0, 16) }, signal); if (d.blind) return lines.push({ k: 'alerts', text: `Alerts: ${d.blind}.` });
-    const { tell, junk, active } = siftAlerts(d.items);
-    for (const x of tell.slice(0, 8)) finds.push({ ...base, id: `alert:${x.id}:${place.id}`, kind: 'alert', ra: x.ra, dec: x.dec, title: `New alert ${x.id}`, when: x.first, text: `The Zwicky survey first raised an alert here on ${day(x.first)} and has raised ${n(x.detections)} by now. ${classWords(x)}.`, url: x.url, urlName: 'ALeRCE page', w: Math.max(6, Math.min(12, place.width)) });
-    lines.push({ k: 'alerts', text: `${tell.length ? plural(tell.length, 'new alert') : 'No new alert'} worth a look since ${day(a)}.${junk.length ? ` ${plural(junk.length, 'alert')} seen only once or twice ${junk.length === 1 ? 'was' : 'were'} set aside, because ALeRCE’s classifier takes ${junk.length === 1 ? 'it for an asteroid or a camera flaw' : 'them for asteroids or camera flaws'}.` : ''}${active.length ? ` ${plural(active.length, 'source')} already known for flickering ${active.length === 1 ? 'was' : 'were'} active again.` : ''}${d.capped ? ' There were too many to read them all; choose a narrower width.' : ''}` });
+    step('Asking for new survey alerts');
+    // Without a rehearsal's dates: from the last look for the part watched before, a month back for a part that is new.
+    const { bounds, grown } = since ? { bounds: [[r, since]] } : rings(marks.rings, r, back, clock), a = grown ? back : from('alerts'), told = new Set(since ? [] : marks.told), held = since || !Array.isArray(marks.held) ? [] : marks.held;
+    const d = await api('newalerts', { ...at, r: r.toFixed(1), since: a.slice(0, 16), until: now.slice(0, 16), also: held.join(',') }, signal); if (d.blind) return lines.push({ k: 'alerts', text: `Alerts: ${d.blind}.` });
+    // The classes come in a second request, for the new objects only. Without them nothing seen only once or twice is told: most of those are asteroids.
+    const need = siftAlerts(d.items, { bounds, told }).tell.filter((x) => x.class === undefined).slice(0, 180); for (let i = 0; i < need.length; i += 60) { const some = need.slice(i, i + 60); step('Asking what the new alerts look like'); try { const c = await api('alertclass', { ids: some.map((x) => x.id).join(',') }, signal); for (const x of some) Object.assign(x, { class: null }, c[x.id]); } catch (e) { if (e.name === 'AbortError') throw e; for (const x of some) x.unjudged = true; } }
+    const { tell, junk, unsure, active, again } = siftAlerts(d.items.toSorted((x, y) => y.detections - x.detections), { bounds, told }), few = tell.slice(0, LISTED), later = tell.slice(LISTED), quiet = clock - 45 * DAY, next = [...later, ...unsure].filter((x) => utc(x.last) > quiet).slice(0, HELD);
+    for (const x of few) finds.push({ ...base, id: `alert:${x.id}:${place.id}`, kind: 'alert', ra: x.ra, dec: x.dec, title: `New alert ${x.id}`, when: x.first, text: `The Zwicky survey first raised an alert here on ${day(x.first)} and has raised ${n(x.detections)} by now. ${classWords(x)}.`, url: x.url, urlName: 'ALeRCE page', w: Math.max(6, Math.min(12, place.width)) });
+    const left = tell.length - few.length, soon = next.filter((x) => later.includes(x)).length, them = (l, one, many) => (l.length === 1 ? one : many);
+    lines.push({ k: 'alerts', text: [`${tell.length ? plural(tell.length, 'new alert') : 'No new alert'} worth a look since ${day(tell.reduce((m, x) => (utc(x.first) < utc(m) ? x.first : m), a))}.`,
+      left && `Only the ${LISTED} seen most often are listed; ${soon === left ? `the other ${n(left)} will follow at the next checks` : `${n(soon)} more will follow at the next checks and ${n(left - soon)} are left out, so choose a narrower width`}.`,
+      junk.length && `${plural(junk.length, 'alert')} seen only once or twice ${them(junk, 'was', 'were')} set aside, because ALeRCE’s classifier takes ${them(junk, 'it for an asteroid or a camera flaw. It is', 'them for asteroids or camera flaws. They are')} judged again if ${them(junk, 'it is', 'they are')} seen again.`,
+      unsure.length && `${plural(unsure.length, 'alert')} seen only once or twice could not be judged, because ALeRCE’s classifier did not answer. The next check tries again.`,
+      again.length && `${plural(again.length, 'alert')} you were told about before ${them(again, 'was', 'were')} active again.`, active.length && `${plural(active.length, 'source')} already known for flickering ${them(active, 'was', 'were')} active again.`,
+      d.capped && 'There were too many to read them all; choose a narrower width.'].filter(Boolean).join(' ') });
     // Alerts can arrive a few days late, so the next check looks back a little. Anything already told is not told twice.
-    marks.alerts = new Date(Date.parse(now) - 4 * DAY).toISOString();
+    Object.assign(marks, { alerts: new Date(clock - 4 * DAY).toISOString(), rings: bounds, told: [...told, ...few.map((x) => x.id)].slice(-300), held: next.map((x) => x.id) });
   });
 
   if (parts.includes('images')) await attempt(lines, 'images', async () => {
-    step('Looking for new images'); const a = since || marks.images || null, spot = { ...at, fov: 0.1 }, list = await listEpochs(spot, { signal }), dated = inWindow(list.items, null, today), newest = {}; for (const e of dated) if (!(newest[e.telescope]?.date > e.date)) newest[e.telescope] = e;
+    step('Looking for new images'); const a = since || kept('images'), spot = { ...at, fov: 0.1 }, list = await listEpochs(spot, { signal }), dated = inWindow(list.items, null, today), newest = {}; for (const e of dated) if (!(newest[e.telescope]?.date > e.date)) newest[e.telescope] = e;
+    // The newest image that was really compared is remembered apart from the newest one seen, so that a comparison that failed is made up for later.
+    // A place that was made wider has not been compared in full, so it starts again.
+    const c = since || (marks.comparedWidth >= Math.min(WIDEST, place.width) ? kept('compared') : null), early = [a, c].filter(Boolean).sort()[0];
     // The list holds the best image of each year. For a survey still at work, ask for every night of the years in question.
-    const recent = dated.filter((e) => e.id.startsWith('ztf:')).sort((p, q) => q.date.localeCompare(p.date)), Y = +today.slice(0, 4), last = +(recent[0]?.date.slice(0, 4) || 0), from0 = Math.max(a ? +a.slice(0, 4) : last, last - 3), years = last ? Array.from({ length: Math.max(1, Math.min(Y, last) - from0 + 1) }, (_, i) => from0 + i) : [];
-    const nights = (await Promise.all(years.map((y) => listYear(spot, 'ztf', y, signal)))).flat(), all = [...new Map([...dated, ...nights].map((e) => [e.id, e])).values()], fresh = a ? inWindow(all, a.slice(0, 10), today) : [], ztf = inWindow(nights, a?.slice(0, 10), today), top = inWindow(nights, null, today).reduce((m, e) => (e.date > m ? e.date : m), '');
+    const recent = dated.filter((e) => e.id.startsWith('ztf:')).sort((p, q) => q.date.localeCompare(p.date)), Y = +today.slice(0, 4), last = +(recent[0]?.date.slice(0, 4) || 0), from0 = Math.max(early ? +early.slice(0, 4) : last, last - 3), years = last ? Array.from({ length: Math.max(1, Math.min(Y, last) - from0 + 1) }, (_, i) => from0 + i) : [];
+    const nights = (await Promise.all(years.map((y) => listYear(spot, 'ztf', y, signal)))).flat(), all = [...new Map([...dated, ...nights].map((e) => [e.id, e])).values()], fresh = a ? inWindow(all, a.slice(0, 10), today) : [], ztf = inWindow(nights, c?.slice(0, 10), today), top = inWindow(nights, null, today).reduce((m, e) => (e.date > m ? e.date : m), '');
     if (list.missing.length) lines.push({ k: 'images', bad: true, text: `No answer from ${list.missing.join(', ')}, so new images there were not looked for.` });
     if (fresh.length) { const by = [...new Set(fresh.map((e) => e.telescope))]; const f = { ...base, id: `images:${place.id}`, kind: 'images', news: true, count: fresh.length, by: by.map((t) => `the ${t}`).join(' and '), newest: fresh.reduce((m, e) => (e.date > m ? e.date : m), ''), ...at, since: a, title: 'New images', href: link(place, Math.max(6, Math.min(20, place.width)), { y: +fresh.at(-1).date.slice(0, 4) }) }; finds.push({ ...f, text: newsText(f) }); }
     lines.push({ k: 'images', text: a ? `${fresh.length ? plural(fresh.length, 'new image') : 'No new image'} since ${day(a)}.${!fresh.length && top ? ` The newest public one is from ${day(top)}; the survey releases them some weeks after they are taken.` : ''}` : top ? `The newest public image is from ${day(top)}. Later ones will be reported as they are released.` : 'No nightly survey that Deepfield reads covers this place.' });
-    if (top) marks.images = top > (marks.images || '') ? top : marks.images;
-    const pair = choosePair(ztf, dated.filter((e) => e.id.startsWith('ztf:')), a?.slice(0, 10)); if (!pair) return top && (fresh.length || !a) && lines.push({ k: 'compare', text: 'There is no older image in the same colour to compare the newest one with.' });
-    const got = await attempt(lines, 'compare', () => compare({ place: at, width: place.width, fresh: pair.fresh.slice(0, 12), older: pair.older.slice(0, 5) }, { signal, step })); if (!got) return null;
-    await judgeImages(got, pair);
+    if (top) marks.images = top > (a || '') ? top : a;
+    const pair = choosePair(ztf, dated.filter((e) => e.id.startsWith('ztf:')), c?.slice(0, 10)); if (!pair) return top && (fresh.length || !a) && lines.push({ k: 'compare', text: 'There is no older image in the same colour to compare the newest one with.' });
+    let missed = true; const got = await attempt(lines, 'compare', async () => { const g = await compare({ place: at, width: place.width, fresh: pair.fresh.slice(0, 12), older: pair.older.slice(0, 5) }, { signal, step }); missed = false; return g; }); if (missed) return null;
+    Object.assign(marks, { compared: got?.b.date || pair.fresh[0].date, comparedWidth: Math.min(WIDEST, place.width) });
+    return got ? judgeImages(got, pair) : lines.push({ k: 'compare', text: 'The newest image shows too little of this place to compare it with an older one.' });
   });
 
   async function judgeImages(got, pair) {
@@ -130,7 +174,7 @@ export async function checkPlace(place, { since, until, signal, step = () => {},
     const { keep, aside } = sift(got.items), shown = []; let passing = 0;
     for (const it of keep.slice(0, 5)) {
       // Is an asteroid the answer? The image's name gives its time to the second.
-      let known = null; if (!until || parts.includes('known')) { step('Checking what is already known there'); const c = await check(it, { radius: 4, at: timeOf(got.b), observer: 'I41', signal }), v = verdict(c); if (v.level === 'mover' && it.nights !== 2) { passing++; continue; } if (v.known || v.level === 'incomplete') known = { text: v.text, level: v.level }; }
+      let known = null; if (!until || parts.includes('known')) { step('Checking what is already known there'); const c = await check(it, { radius: 4, at: timeOf(got.b), observer: 'I41', signal }), v = verdict(c); if (v.level === 'mover' && it.nights !== 2) { passing++; continue; } if (v.level !== 'nothing') known = { text: v.text, level: v.level }; }
       shown.push(it); const sure = it.nights === 2;
       finds.push({ ...base, id: `change:${place.id}:${it.ra.toFixed(4)}:${it.dec.toFixed(4)}`, kind: 'change', change: it.kind, ra: it.ra, dec: it.dec, when: got.b.date, known, nights: it.nights, title: `Possible change: ${VERB[it.kind].toLowerCase()}`, crops: { before: it.before, after: it.after, a: got.a.date, b: got.b.date },
         text: `${VERB[it.kind]} in the image from ${day(got.b.date)}, compared with ${day(got.a.date)}. ${sure ? `The image from ${day(got.second.date)} shows it too${it.kind === 'new' ? ', so it is not a passing asteroid or a camera flaw' : ''}.` : it.nights === 1 ? `The image from ${day(got.second.date)} does not show it. It may be brand new, but an asteroid or a flaw is more likely.` : 'There was no second night to check it against.'}`,
@@ -143,7 +187,7 @@ export async function checkPlace(place, { since, until, signal, step = () => {},
   if (parts.includes('star') && place.star) await attempt(lines, 'star', async () => {
     step('Reading its brightness'); const got = await Promise.all(['ztf', 'alerce'].map((source) => api('history', { ...at, source }, signal))), band = {}, stop = Date.parse(now) / DAY + 40587; if (got.every((d) => d.state === 'blind')) return lines.push({ k: 'star', text: `Brightness: ${got[0].why}.` });
     for (const d of got) for (const x of d.series) if (!x.added) (band[x.band] ||= []).push(...x.points.filter((p) => p[0] <= stop));
-    const mjd = since ? Date.parse(since) / DAY + 40587 : marks.star ?? -Infinity, all = newestAgainstUsual(Object.entries(band).map(([b, points]) => ({ source: 'ZTF', band: b, points })), Number.isFinite(mjd) ? mjd : undefined), fresh = all.filter((x) => x.newest[0] > mjd).sort((a, b) => b.newest[0] - a.newest[0]), FILTER = { g: 'green', r: 'red', i: 'near-infrared' }, when = (x) => day(new Date((x.newest[0] - 40587) * DAY).toISOString());
+    const mjd = since ? Date.parse(since) / DAY + 40587 : marks.star <= stop ? marks.star : -Infinity, all = newestAgainstUsual(Object.entries(band).map(([b, points]) => ({ source: 'ZTF', band: b, points })), Number.isFinite(mjd) ? mjd : undefined), fresh = all.filter((x) => x.newest[0] > mjd).sort((a, b) => b.newest[0] - a.newest[0]), FILTER = { g: 'green', r: 'red', i: 'near-infrared' }, when = (x) => day(new Date((x.newest[0] - 40587) * DAY).toISOString());
     const say = (x) => `Magnitude ${x.newest[1].toFixed(2)} in ${FILTER[x.band]} light on ${when(x)}, ${x.state === 'few' ? 'with too few earlier measurements to say what is usual' : `${x.state === 'usual' ? 'inside' : `${x.state} than`} its usual range of ${x.range.bright.toFixed(2)} to ${x.range.faint.toFixed(2)}, set by ${plural(x.range.n, 'earlier measurement')}`}`;
     if (!all.length) return lines.push({ k: 'star', text: 'Brightness: the public surveys have no measurements of a steady source at this spot.' });
     for (const x of fresh.filter((q) => q.state === 'brighter' || q.state === 'fainter').slice(0, 1)) { const agree = fresh.filter((q) => q.state === x.state).length; finds.push({ ...base, id: `star:${place.id}:${x.state}:${x.start}`, kind: 'star', ...at, when: new Date((x.newest[0] - 40587) * DAY).toISOString(), title: `${place.name} is ${x.state} than usual`, text: `${say(x)}. ${x.nights >= 2 ? `${x.nights === 3 ? 'All of the last three nights' : 'Two of the last three nights'} agree` : 'Only one night shows it so far, and a single measurement is often a bad one'}${agree > 1 ? ', and so does another filter' : ''}.` }); }
@@ -151,24 +195,28 @@ export async function checkPlace(place, { since, until, signal, step = () => {},
   });
 
   if (parts.includes('observations')) await attempt(lines, 'observations', async () => {
-    const archives = await api('archives', {}, signal), radius = Math.min(1, Math.max(0.005, place.width / 120)), a = from('observations'), seen = marks.seen && typeof marks.seen === 'object' ? { ...marks.seen } : {}, added = [], late = [], silent = []; let done = 0;
+    const archives = await api('archives', {}, signal), radius = Math.min(1, Math.max(0.005, place.width / 120)), a = from('observations'), added = [], late = [], silent = [], table = (v) => (v && typeof v === 'object' ? { ...v } : {}); let done = 0;
+    // What each archive listed last time, to notice old observations that have just been made public. The list is only good for the same circle: in a
+    // wider one everything further out would look newly released. owed: archives that did not answer, and since when.
+    const seen = marks.seenWidth === place.width ? table(marks.seen) : {}, owed = table(marks.owed);
     const one = async (x) => {
+      const start = (!since && past(owed[x.id], clock) !== null && owed[x.id] < a ? owed[x.id] : a).slice(0, 10);
       try {
-        const d = await api('observe', { archive: x.id, ...at, r: radius }, signal), had = seen[x.id] && new Set(seen[x.id].split(','));
-        for (const o of d.rows) { const t = o.start?.slice(0, 10); if (t && t > a.slice(0, 10) && t <= today) added.push(o); else if (!since && had && !d.capped && !had.has(mark(`${o.id}|${o.filter || ''}`))) late.push(o); }
-        if (!since) { if (d.capped) delete seen[x.id]; else seen[x.id] = d.rows.slice(0, 400).map((o) => mark(`${o.id}|${o.filter || ''}`)).join(','); }
-      } catch (e) { if (e.name === 'AbortError') throw e; silent.push(x.name); }
+        const d = await api('observe', { archive: x.id, ...at, r: radius }, signal), had = typeof seen[x.id] === 'string' && new Set(seen[x.id].split(','));
+        for (const o of d.rows) { const t = o.start?.slice(0, 10); if (t && t > start && t <= today) added.push(o); else if (!since && had && !d.capped && !had.has(mark(`${o.id}|${o.filter || ''}`))) late.push(o); }
+        delete owed[x.id]; if (d.capped) delete seen[x.id]; else seen[x.id] = d.rows.slice(0, 400).map((o) => mark(`${o.id}|${o.filter || ''}`)).join(',');
+      } catch (e) { if (e.name === 'AbortError') throw e; silent.push(x.name); owed[x.id] = owed[x.id] < a ? owed[x.id] : a; }
       step(`Asking the observatories: ${++done} of ${archives.length}`);
     };
     const queue = [...archives]; await Promise.all([1, 2, 3].map(async () => { for (let x; (x = queue.shift());) await one(x); }));   // three at a time, so that the page's own requests are not held up
     const news = [...added, ...late], by = [...new Set(news.map((o) => o.mission))];
     if (news.length) { const f = { ...base, id: `obs:${place.id}`, kind: 'obs', news: true, count: news.length, by: by.length > 3 ? `${by.slice(0, 3).join(', ')} and ${by.length - 3} more` : by.join(' and '), newest: news.map((o) => o.start || '').sort().at(-1)?.slice(0, 10) || null, ...at, since: a, title: 'New observations', href: `#/sky?${new URLSearchParams({ t: place.name, ...at, fov: +Math.max(0.05, (place.width / 60) * 1.4).toFixed(3) })}` }; finds.push({ ...f, text: newsText(f) }); }
-    lines.push({ k: 'observations', text: `Observatories: ${added.length ? plural(added.length, 'new observation') : 'no new observation'} since ${day(a)}${late.length ? `, and ${plural(late.length, 'older one')} newly made public` : ''}.` }); if (silent.length) lines.push({ k: 'observations', bad: true, text: `No answer from ${silent.join(', ')}, so new observations there were not looked for.` });
-    if (!since) { marks.seen = seen; marks.observations = now; }
+    lines.push({ k: 'observations', text: `Observatories: ${added.length ? plural(added.length, 'new observation') : 'no new observation'} since ${day(a)}${late.length ? `, and ${plural(late.length, 'older one')} newly made public` : ''}.` }); if (silent.length) lines.push({ k: 'observations', bad: true, text: `No answer from ${silent.join(', ')}, so new observations there were not looked for. The next check goes back to where this one stopped.` });
+    if (!since) Object.assign(marks, { seen, seenWidth: place.width, owed, observations: now });
   });
 
-  // An alert may be something with a name already. Ask about the strongest few, unless this is a rehearsal of an old date.
-  for (const f of finds.filter((x) => x.kind === 'alert').slice(0, 4)) { const twin = finds.find((x) => x.kind === 'change' && apart(x, f) < 5); if (twin?.known) { f.known = twin.known; continue; } if (until && !parts.includes('known')) continue; step('Checking what is already known there'); const v = verdict(await check(f, { radius: 4, at: f.when.slice(0, 19), observer: 'I41', signal })); if (v.known || v.level === 'incomplete') f.known = { text: v.text, level: v.level }; }
+  // An alert may be something with a name already. Ask about each one listed, unless this is a rehearsal of an old date.
+  for (const f of finds.filter((x) => x.kind === 'alert')) { const twin = finds.find((x) => x.kind === 'change' && apart(x, f) < 5); if (twin?.known) { f.known = twin.known; continue; } if (until && !parts.includes('known')) continue; step('Checking what is already known there'); const v = verdict(await check(f, { radius: 4, at: f.when.slice(0, 19), observer: 'I41', signal })); if (v.level !== 'nothing') f.known = { text: v.text, level: v.level }; }
   return { finds, lines, marks, until: now, first };
 }
 
@@ -177,25 +225,43 @@ export async function checkPlace(place, { since, until, signal, step = () => {},
 const listeners = new Set(), tell = () => { for (const f of listeners) f(); };
 /** Called whenever the list, the findings or the progress change. Returns a function that stops it. */
 export const onChange = (f) => { listeners.add(f); return () => listeners.delete(f); };
-let shelf = null;   // the places as tidied, kept until somebody writes to them
+/** Write to storage and say whether it worked. store.set() in dom.js lets a full storage pass without a word, and here that would lose findings. */
+const keep = (k, v) => { try { localStorage.setItem(`deepfield:watch:${k}`, JSON.stringify(v)); return true; } catch { return false; } };
+const words = (x, ...keys) => keys.every((k) => typeof x[k] === 'string');
+/** Findings from storage, without any that are damaged. */
+export function tidyFinds(list) {
+  return (Array.isArray(list) ? list : []).filter((f) => f && typeof f === 'object' && words(f, 'id', 'place', 'kind', 'name', 'title', 'text', 'found') && Number.isFinite(Date.parse(f.found)) && Number.isFinite(f.ra) && Number.isFinite(f.dec)).map((f) => ({ ...f,
+    known: f.known && words(f.known, 'text') ? f.known : null, pics: f.pics && words(f.pics, 'before', 'after', 'a', 'b') && [f.pics.before, f.pics.after].every((p) => p.startsWith('data:image/')) ? f.pics : null, href: typeof f.href === 'string' && f.href.startsWith('#/') ? f.href : null, count: Number(f.count) || 0, when: typeof f.when === 'string' ? f.when : null }));
+}
+// What was read from storage, so that it is not taken apart again at every step. When storage is full these hold what could not be written, for as long as the tab is open.
+let shelf = null, tray = null, trayText = null; const lost = { places: false, finds: false };
+/** True when this browser could not store the last thing that was found. */
+export const noRoom = () => lost.places || lost.finds;
 export const places = () => (shelf ||= tidyPlaces(store.get('watch:places', [])));
-const putPlaces = (l) => { shelf = l; store.set('watch:places', l); tell(); };
-export const finds = () => { const l = store.get('watch:finds', []); return Array.isArray(l) ? l : []; };
-const putFinds = (l) => {
-  // Small pictures are the bulk of it: only the newest thirty findings keep theirs.
-  let k = 0; store.set('watch:finds', l.map((f) => (f.pics && ++k > 30 ? { ...f, pics: null } : f))); tell();
-};
-const dismissed = () => { const l = store.get('watch:gone', []); return Array.isArray(l) ? l : []; };
-export const prefs = () => ({ every: 24, notify: false, ...store.get('watch:prefs', {}) });
-const putPrefs = (p) => { store.set('watch:prefs', { ...prefs(), ...p }); tell(); };
-addEventListenerSafe('storage', (e) => { if (e.key?.startsWith('deepfield:watch:')) { shelf = null; tell(); } });   // another tab changed something
+export function finds() { if (lost.finds) return tray; let text = null; try { text = localStorage.getItem('deepfield:watch:finds'); } catch { /* no storage at all */ } if (!tray || text !== trayText) { trayText = text; tray = tidyFinds(store.get('watch:finds', [])); } return tray; }
+/** Small pictures are the bulk of the findings: only the newest `most` keep theirs. */
+const thin = (l, most) => { let k = 0; return l.map((f) => (f.pics && ++k > most ? { ...f, pics: null } : f)); };
+/** Store the findings, giving up older pictures first when there is no room. False when even the words did not fit. */
+function putFinds(l) { const most = [30, 10, 3, 0].find((m) => keep('finds', thin(l, m))); lost.finds = most === undefined; tray = lost.finds ? l : null; tell(); return !lost.finds; }
+function putPlaces(l) { shelf = l; lost.places = !keep('places', l) && !(finds().some((f) => f.pics) && putFinds(thin(finds(), 0)) && keep('places', l)); tell(); return !lost.places; }
+const dismissed = () => { const l = store.get('watch:gone', []); return (Array.isArray(l) ? l : []).filter((d) => d && typeof d === 'object'); };
+/**
+ * Keep what a check found. r: from checkPlace. The findings are stored first. What the place remembers moves on only if that worked, so that whatever
+ * could not be kept is found again next time. Returns the findings that are new.
+ */
+export function record(pid, r, seconds = 0) {
+  const m = mergeFinds(finds(), r.finds, dismissed()), stored = putFinds(m.list); change(pid, { last: r.until, ...(stored ? { marks: r.marks } : {}), report: { at: r.until, lines: r.lines, seconds } }); return m.added;
+}
+export const prefs = () => { const p = store.get('watch:prefs', {}); return { every: EVERY.some(([v]) => v === p.every) ? p.every : 24, notify: p.notify === true }; };
+const putPrefs = (p) => { keep('prefs', { ...prefs(), ...p }); tell(); };
+addEventListenerSafe('storage', (e) => { if (e.key?.startsWith('deepfield:watch:')) { if (!lost.places) shelf = null; tell(); } });   // another tab changed something
 function addEventListenerSafe(...a) { if (typeof addEventListener === 'function') addEventListener(...a); }
 
 /** Add a place: { name, ra, dec, width (arcminutes), star }. Returns the entry, or the one already there. */
 export function addPlace(p) { const [q] = tidyPlaces([{ ...p, id: undefined, last: null, marks: {}, report: null, added: null }]), l = places(); if (!q) return null; const had = l.find((x) => same(x, q)); if (had) return had; if (l.length >= MOST) throw new Error(`The watch list holds ${MOST} places at most`); putPlaces([q, ...l]); return q; }
 export const removePlace = (pid) => { putPlaces(places().filter((p) => p.id !== pid)); putFinds(finds().filter((f) => f.place !== pid)); };
 const change = (pid, x) => putPlaces(places().map((p) => (p.id === pid ? { ...p, ...x } : p)));
-export function dismiss(ids) { const out = finds().filter((f) => ids.includes(f.id)); store.set('watch:gone', [...out.filter((f) => !f.news).map(({ id: i, place, kind, ra, dec }) => ({ id: i, place, kind, ra, dec })), ...dismissed()].slice(0, 500)); putFinds(finds().filter((f) => !ids.includes(f.id))); }
+export function dismiss(ids) { const out = finds().filter((f) => ids.includes(f.id)); keep('gone', [...out.filter((f) => !f.news).map(({ id: i, place, kind, ra, dec }) => ({ id: i, place, kind, ra, dec })), ...dismissed()].slice(0, 500)); putFinds(finds().filter((f) => !ids.includes(f.id))); }
 
 /** A button that adds a place to the watch list, or says that it is there. place: { name, ra, dec, width?, star? } with width in arcminutes. */
 export function watchButton(place) {
@@ -219,7 +285,7 @@ async function work() {
     state.busy = pid; state.step = 'Starting'; tell(); const began = Date.now(), { signal } = state.ctl;
     try {
       const r = await checkPlace(place, { signal, step: (t) => { state.step = t; tell(); } }), fresh = await develop(r.finds); if (signal.aborted) break;
-      const m = mergeFinds(finds(), fresh, dismissed()); putFinds(m.list); change(pid, { last: r.until, marks: r.marks, report: { at: r.until, lines: r.lines, seconds: Math.round((Date.now() - began) / 1000) } }); announce(place, m.added.filter((f) => !f.news));
+      announce(place, record(pid, { ...r, finds: fresh }, Math.round((Date.now() - began) / 1000)).filter((f) => !f.news));
     } catch (e) { if (e.name === 'AbortError') break; console.error('watch', e); change(pid, { last: new Date().toISOString(), report: { at: new Date().toISOString(), lines: [{ k: 'all', bad: true, text: `The check did not finish: ${e.message}` }] } }); }
     await rest(1500);   // one place at a time, with a pause: the archives are shared
   }
@@ -243,10 +309,10 @@ export function boot() { if (started) return; started = true; const look = () =>
 const ago = (t, now = Date.now()) => { const m = Math.max(0, (now - Date.parse(t)) / 60e3); return m < 2 ? 'just now' : m < 60 ? `${Math.round(m)} minutes ago` : m < 2880 ? `${Math.round(m / 60)} hours ago` : `${Math.round(m / 1440)} days ago`; };
 export function show(root) {
   let undo = null; const q = h('input', { type: 'search', id: 'wq', placeholder: 'Object name or coordinates', autocomplete: 'off' }), width = h('select', { id: 'ww' }, WIDTHS.map(([v, t]) => h('option', { value: String(v), selected: v === 12 }, t))), star = h('input', { type: 'checkbox', id: 'wst' }), msg = h('p', { class: 'err', role: 'alert' }), said = h('p', { class: 'dim', role: 'status' });
-  const top = h('div', { class: 'row patrolrow' }), prog = h('div', { class: 'progress1' }), ideas = h('div', { class: 'starters' }), found = h('section', { class: 'part' }), listing = h('section', { class: 'part' }), file = h('input', { type: 'file', id: 'wf', accept: '.json,application/json', class: 'vh', onchange: async (e) => { try { const got = parseImport(await e.target.files[0].text()), l = places(), fresh = got.filter((p) => !l.some((x) => same(x, p))); putPlaces(tidyPlaces([...fresh, ...l])); said.textContent = `${plural(fresh.length, 'place')} imported${got.length > fresh.length ? `; ${got.length - fresh.length} already on the list` : ''}.`; } catch (x) { msg.textContent = `Import failed: ${x.message}.`; } e.target.value = ''; } });
+  const top = h('div', { class: 'row patrolrow' }), prog = h('div', { class: 'progress1' }), ideas = h('div', { class: 'starters' }), found = h('section', { class: 'part' }), listing = h('section', { class: 'part' }), file = h('input', { type: 'file', id: 'wf', accept: '.json,application/json', class: 'vh', onchange: async (e) => { msg.textContent = said.textContent = ''; try { const { list, added, had, left } = mergePlaces(places(), parseImport(await e.target.files[0].text())); putPlaces(list); said.textContent = `${added ? plural(added, 'place') : 'No place'} imported${had ? `; ${n(had)} ${had === 1 ? 'was' : 'were'} on the list already` : ''}${left ? `; ${n(left)} did not fit, because the list holds ${MOST} places at most` : ''}.`; } catch (x) { msg.textContent = `Import failed: ${x.message}.`; } e.target.value = ''; } });
   const put = (p) => { msg.textContent = ''; try { const had = places().length, x = addPlace(p); said.textContent = places().length > had ? `${x.name} added. Press “Check now” to look at it straight away.` : `${x.name} is on the list already.`; } catch (e) { msg.textContent = `${e.message}.`; } };
   root.append(h('section', { class: 'page' }, h('h1', null, 'Watch list'), subnav('watch'), h('p', { class: 'lede' }, 'Keep an eye on places in the sky. Deepfield looks for new survey alerts, images and observations of each one, and compares the newest image with an older one to see whether anything changed.'), h('div', { class: 'patrol' }, top, prog, h('p', { class: 'dim' }, 'Checks run only while Deepfield is open in your browser. Close it and they stop until you come back. You can move to other pages meanwhile. A check takes from half a minute to two minutes, because about twenty archives are asked.')), found, listing,
-    h('section', { class: 'part' }, h('h2', null, 'Add a place'), h('form', { class: 'find', onsubmit: async (e) => { e.preventDefault(); const v = q.value.trim(); if (!v) return q.focus(); msg.textContent = ''; try { const t = await api('resolve', { q: v }); put({ name: t.type === 'Position' ? t.name : v, ra: t.ra, dec: t.dec, width: +width.value, star: star.checked }); q.value = ''; star.checked = false; } catch (x) { msg.textContent = `${x.message}.`.replace(/\.\.$/, '.'); } } }, h('label', { class: 'wide1' }, 'Place', q), h('label', null, 'Width to watch', width), h('label', { class: 'chk' }, star, 'Also watch the brightness of the star at its centre'), h('button', { class: 'btn main' }, 'Add')), msg, said, ideas, h('div', { class: 'row' }, h('label', { class: 'btn', for: 'wf' }, 'Import a saved list'), file))));
+    h('section', { class: 'part' }, h('h2', null, 'Add a place'), h('form', { class: 'find', onsubmit: async (e) => { e.preventDefault(); const v = q.value.trim(); if (!v) return q.focus(); msg.textContent = ''; try { const t = await api('resolve', { q: v }); put({ name: t.type === 'Position' ? t.name : v, ra: t.ra, dec: t.dec, width: +width.value, star: star.checked }); q.value = ''; star.checked = false; } catch (x) { msg.textContent = `${x.message}.`.replace(/\.\.$/, '.'); } } }, h('label', { class: 'wide1' }, 'Place', q), h('label', null, 'Width to watch', width), h('label', { class: 'chk' }, star, 'Also watch the brightness of the star at its centre'), h('button', { class: 'btn main' }, 'Add')), msg, said, ideas, h('div', { class: 'row' }, file, h('label', { class: 'btn', for: 'wf' }, 'Import a saved list')))));
   const nav = root.querySelector('.huntnav'), on = nav?.querySelector('[aria-current]'); if (on) nav.scrollLeft = on.offsetLeft - nav.offsetLeft - 60;   // on a phone the row is wider than the screen
 
   function drawTop() {
@@ -255,7 +321,7 @@ export function show(root) {
       h('label', { class: 'setting' }, 'Check by itself', h('select', { id: 'we', onchange: (e) => putPrefs({ every: +e.target.value }) }, EVERY.map(([v, t]) => h('option', { value: String(v), selected: v === p.every }, t)))),
       can && h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'wn', checked: p.notify && Notification.permission === 'granted', onchange: async (e) => { const on = e.target.checked && (await Notification.requestPermission()) === 'granted'; putPrefs({ notify: on }); if (e.target.checked && !on) said.textContent = 'Your browser is blocking notifications for this site.'; } }), 'Notify me when something is found'));
   }
-  const drawProgress = () => { const busy = state.busy && places().find((x) => x.id === state.busy); fill(prog, busy ? h('p', { class: 'busy working', role: 'status' }, `Checking ${busy.name}. ${state.step}${state.queue.length ? `. ${plural(state.queue.length, 'more place')} to go` : ''}`) : state.error && h('p', { class: 'warn' }, state.error)); };
+  const drawProgress = () => { const busy = state.busy && places().find((x) => x.id === state.busy); fill(prog, busy ? h('p', { class: 'busy working', role: 'status' }, `Checking ${busy.name}. ${state.step}${state.queue.length ? `. ${plural(state.queue.length, 'more place')} to go` : ''}`) : state.error && h('p', { class: 'warn' }, state.error), noRoom() && h('p', { class: 'warn', role: 'alert' }, 'This browser has no room left to keep findings, or does not let Deepfield store anything. What you see here is lost when you close this tab. Dismiss findings or remove places to make room, then check again.')); };
   function drawIdeas() {
     const l = places(), here = store.get('here', []), last = (Array.isArray(here) ? tidyPlaces(here.map((x) => ({ ...x, width: 12 }))) : []).filter((x) => !l.some((y) => apart(x, y) < 60)).slice(0, 3), start = STARTERS.filter((x) => !l.some((y) => apart(x, y) < 60));
     fill(ideas, last.length > 0 && h('div', null, h('h3', null, 'Places you looked at'), h('div', { class: 'row' }, last.map((x) => h('button', { class: 'btn', onclick: () => put({ ...x, width: +width.value }) }, `Add ${x.name}`)))),
@@ -267,21 +333,21 @@ export function show(root) {
     const l = finds(), groups = groupFinds(l.filter((f) => !f.news)), news = l.filter((f) => f.news);
     fill(found, h('h2', null, groups.length ? `Worth a look (${groups.length})` : 'Worth a look'), groups.length ? h('div', { class: 'findings' }, groups.map((g) => {
       const f = g.find((x) => x.kind === 'change') || g[0], alert = g.find((x) => x.kind === 'alert'), known = g.find((x) => x.known)?.known, at = f.at || alert?.when?.slice(0, 16), closer = { name: `${f.name}: ${alert ? alert.id.split(':')[1] : `change at ${hms(f.ra, 0)}`}`, ra: f.ra, dec: f.dec, width: 3, star: true };
-      return h('article', { class: 'finding' }, pics(f), h('div', { class: 'ftext' }, h('p', { class: 'dim' }, `${f.name}, found ${ago(f.found)}`), h('h3', null, f.title), known && h('p', { class: known.level === 'incomplete' ? 'warn' : 'knownas' }, `${known.text}.`), g.map((x) => h('p', null, x !== f && x.kind === 'alert' ? `Alert ${x.id.split(':')[1]}: ${x.text}` : x.text)), f.kind !== 'star' && h('p', { class: 'num dim' }, `${hms(f.ra, 2)}  ${dms(f.dec, 1)}`),
+      return h('article', { class: 'finding' }, pics(f), h('div', { class: 'ftext' }, h('p', { class: 'dim' }, `${f.name}, found ${ago(f.found)}`), h('h3', null, f.title), known && h('p', { class: /incomplete|faded/.test(known.level) ? 'warn' : 'knownas' }, `${known.text}.`), g.map((x) => h('p', null, x !== f && x.kind === 'alert' ? `Alert ${x.id.split(':')[1]}: ${x.text}` : x.text)), f.kind !== 'star' && h('p', { class: 'num dim' }, `${hms(f.ra, 2)}  ${dms(f.dec, 1)}`),
         h('div', { class: 'row' }, (f.href || alert) && h('a', { class: 'btn', href: f.href || `#/timeline?${new URLSearchParams({ t: f.name, ra: f.ra, dec: f.dec, w: f.w || 10 })}` }, 'Open in the Timeline'), h('a', { class: 'btn', href: `#/check?${new URLSearchParams({ ra: f.ra, dec: f.dec, ...(at ? { at: at.slice(0, 16) } : {}), name: f.kind === 'star' ? f.name : closer.name, ...(f.kind === 'change' ? { o: 'I41' } : {}) })}` }, 'Check this spot'), f.kind !== 'star' && !places().some((p) => same(p, closer)) && h('button', { class: 'btn', onclick: () => put(closer) }, 'Watch closer'), alert && ext(alert.url, alert.urlName, 'btn'), h('button', { class: 'btn', onclick: () => dismiss(g.map((x) => x.id)) }, 'Dismiss'))));
     })) : h('p', { class: 'dim' }, places().length ? (places().some((p) => p.last) ? 'Nothing so far. Findings appear here and stay until you dismiss them.' : 'Nothing has been checked yet.') : 'Add a place below, and anything found there will appear here.'), groups.length > 0 && h('p', { class: 'dim' }, 'Each of these is a candidate for you to check, not a discovery. Image flaws, asteroids and ordinary variable stars can all look like this.'),
       news.length > 0 && h('div', { class: 'newdata' }, h('h3', null, 'New data'), h('ul', null, news.map((f) => h('li', null, h('div', null, h('b', null, f.name), h('span', null, f.text)), h('div', { class: 'row' }, h('a', { class: 'btn', href: f.href }, f.kind === 'images' ? 'See them in the Timeline' : 'See them in the sky'), h('button', { class: 'btn', 'aria-label': `Dismiss ${f.title.toLowerCase()} of ${f.name}`, onclick: () => dismiss([f.id]) }, 'Dismiss')))))));
   }
   function drawList() {
-    const l = places(); if (!l.length && !undo) return fill(listing); fill(listing, h('div', { class: 'split' }, h('h2', null, `Your places (${l.length})`), l.length > 0 && h('button', { class: 'btn', onclick: () => save('deepfield-watch-list.json', 'application/json', JSON.stringify({ deepfield: 'watch list', places: l.map(({ report, marks, id: _, ...p }) => p) }, null, 1)) }, 'Save the list as a file')),
+    const l = places(); if (!l.length && !undo) return fill(listing); fill(listing, h('div', { class: 'split' }, h('h2', null, `Your places (${l.length})`), l.length > 0 && h('button', { class: 'btn', onclick: () => save('deepfield-watch-list.json', 'application/json', JSON.stringify({ deepfield: 'watch list', places: l.map(({ report, marks, last, id: _, ...p }) => p) }, null, 1)) }, 'Save the list as a file')),
       undo && h('p', { class: 'dim' }, `${undo.name} removed. `, h('button', { class: 'link', onclick: () => { putPlaces([undo, ...places()]); undo = null; drawList(); } }, 'Undo')),
       h('div', { class: 'watched' }, l.map((p) => h('article', { class: state.busy === p.id ? 'place now' : 'place' }, h('div', { class: 'split' }, h('div', null, h('h3', null, p.name), h('p', { class: 'num dim' }, `${hms(p.ra, 0)}  ${dms(p.dec)}`)), h('div', { class: 'row' }, h('button', { class: 'btn', disabled: state.busy === p.id || state.queue.includes(p.id), onclick: () => run([p.id]) }, state.busy === p.id ? 'Checking' : state.queue.includes(p.id) ? 'Waiting' : 'Check now'), h('a', { class: 'btn', href: `#/timeline?${new URLSearchParams({ t: p.name, ra: p.ra, dec: p.dec, w: Math.min(14, p.width) })}` }, 'Timeline'), h('button', { class: 'btn', 'aria-label': `Remove ${p.name}`, onclick: () => { undo = p; removePlace(p.id); } }, 'Remove'))),
         h('div', { class: 'opts' }, h('label', null, 'Width', h('select', { 'aria-label': `Width to watch around ${p.name}`, onchange: (e) => change(p.id, { width: +e.target.value }) }, [...new Map([...WIDTHS, ...(WIDTHS.some(([v]) => v === p.width) ? [] : [[p.width, `${p.width}′`]])]).entries()].sort((a, b) => a[0] - b[0]).map(([v, t]) => h('option', { value: String(v), selected: v === p.width }, t)))), h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: p.star, 'aria-label': `Watch the brightness of ${p.name}`, onchange: (e) => change(p.id, { star: e.target.checked }) }), 'Also watch the brightness of the star at its centre')),
-        p.report ? [h('p', { class: 'dim' }, `Last checked ${ago(p.report.at)}${p.report.seconds ? `, in ${p.report.seconds} seconds` : ''}`), h('ul', { class: 'says' }, p.report.lines.map((x) => h('li', { class: x.bad ? 'warn' : null }, x.bad && x.k !== 'all' && !/^No answer/.test(x.text) ? `Could not check ${{ alerts: 'the alerts', images: 'the images', compare: 'the newest image against an older one', star: 'the brightness', observations: 'the observatories' }[x.k]}: ${x.text}.` : x.text)))] : h('p', { class: 'dim' }, 'Not checked yet.')))), l.length > 0 && h('p', { class: 'dim' }, 'The list and everything found are kept in this browser only. Save it as a file to keep a copy or move it to another device.'));
+        p.report ? [h('p', { class: 'dim' }, `Last checked ${ago(p.report.at)}${p.report.seconds ? `, in ${p.report.seconds} seconds` : ''}`), h('ul', { class: 'says' }, p.report.lines.map((x) => h('li', { class: x.bad ? 'warn' : null }, x.bad && x.k !== 'all' && !/^No answer/.test(x.text) ? `Could not check ${{ alerts: 'the alerts', images: 'the images', compare: 'the newest image against an older one', star: 'the brightness', observations: 'the observatories' }[x.k] || 'one thing'}: ${x.text}.${x.k === 'compare' ? ' The next check tries this image again.' : ''}` : x.text)))] : h('p', { class: 'dim' }, 'Not checked yet.')))), l.length > 0 && h('p', { class: 'dim' }, 'The list and everything found are kept in this browser only. Save it as a file to keep a copy or move it to another device.'));
   }
   let tick = 0; const draw = () => { drawTop(); if (listing.contains(document.activeElement) && /SELECT/.test(document.activeElement.tagName)) return; drawFound(); drawIdeas(); drawList(); };
   // Progress messages come several times a second; redraw the lists only when something in them changed.
-  let sig = ''; const off = onChange(() => { cancelAnimationFrame(tick); tick = requestAnimationFrame(() => { drawProgress(); const now = JSON.stringify([Boolean(state.ctl), state.busy, state.queue, shelf?.map((p) => [p.id, p.last, p.width, p.star]), finds().map((f) => f.id + f.text)]); if (now !== sig) { sig = now; draw(); } }); });
+  let sig = ''; const off = onChange(() => { cancelAnimationFrame(tick); tick = requestAnimationFrame(() => { drawProgress(); const now = JSON.stringify([noRoom(), Boolean(state.ctl), state.busy, state.queue, shelf?.map((p) => [p.id, p.last, p.width, p.star]), finds().map((f) => f.id + f.text)]); if (now !== sig) { sig = now; draw(); } }); });
   draw(); drawProgress();
   return { leave() { off(); cancelAnimationFrame(tick); } };
 }
