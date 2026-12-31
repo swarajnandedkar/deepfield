@@ -107,14 +107,18 @@ async function appFile(e, path) {
 // ---------- Answers from the app's own server ----------
 // The app's api() helper shows the error text of a failed call, so these sentences are what people read.
 const refuse = (error) => new Response(JSON.stringify({ error }), { status: 503, headers: { 'content-type': 'application/json; charset=utf-8', 'x-deepfield-offline': '1' } });
-/** Tell the page where an answer came from, so that it can say how old it is (public/js/offline-boot.js). saved: when it was stored, or null if it is new. */
-async function report(e, key, saved) {
+/** When the server wrote an answer. The browser itself also keeps answers for as long as the server allows, so one can be old without the worker having stored it. */
+const written = (r) => { const t = Date.parse(r.headers.get('date')); return t < Date.now() ? t : Date.now(); };
+/** Did this come from the server just now? The short-lived answers did for certain. */
+const live = (r) => !lasting(r) || Date.now() - written(r) < 30000;
+/** Tell the page about an answer, so that it can say how old it is (public/js/offline-boot.js). saved: when it was written, or null if just now. kept: it comes from the worker's store. */
+async function report(e, key, saved, kept) {
   const c = await self.clients.get(e.clientId), all = c?.type === 'window' ? [c] : await self.clients.matchAll({ type: 'window' });   // a page's own worker can ask as well
-  for (const x of all) x.postMessage({ type: 'answer', key, saved: saved && !WARM.includes(key) ? saved : null, away: away?.why || null });
+  for (const x of all) x.postMessage({ type: 'answer', key, saved: saved && !WARM.includes(key) ? saved : null, kept, away: away?.why || null });
 }
 async function answer(e, url) {
-  const s = await load(), key = url.pathname + url.search, tell = (saved) => e.waitUntil(report(e, key, saved).catch(() => { /* the page has gone */ }));
-  const last = async () => { const r = await (await caches.open(API)).match(key, LOOSE); tell(r?.headers.get('x-deepfield-saved') || null); return r; };
+  const s = await load(), key = url.pathname + url.search, tell = (saved, kept) => e.waitUntil(report(e, key, saved, kept).catch(() => { /* the page has gone */ }));
+  const last = async () => { const r = await (await caches.open(API)).match(key, LOOSE); tell(r?.headers.get('x-deepfield-saved') || null, Boolean(r)); return r; };
   if (s.offline) return (await last()) || refuse('“Work offline” is on, and this was not loaded before');
   let r;
   try { r = await fetch(e.request); } catch (x) {
@@ -122,11 +126,11 @@ async function answer(e, url) {
     away = { at: Date.now(), why: 'failed' };
     return (await last()) || refuse(navigator.onLine === false ? 'You are offline, and this was not loaded before' : 'Deepfield’s own server cannot be reached, and this was not loaded before');
   }
-  away = null;
+  const now = live(r); if (now) away = null;
   // On someone's own computer the server answers without the internet, but it cannot reach the archives behind it.
   if (r.status >= 500 && navigator.onLine === false) return (await last()) || r;
   if (r.ok && lasting(r)) e.waitUntil(keep(key, r.clone()));
-  tell(null); return r;
+  tell(now ? null : new Date(written(r)).toISOString(), false); return r;
 }
 /** Live answers (health checks, which antenna is talking to which craft) say so in cache-control. An old one would mislead, so it is not kept. */
 const lasting = (r) => { const c = r.headers.get('cache-control') || '', age = c.match(/max-age=(\d+)/); return !/no-store/.test(c) && (!age || +age[1] >= 60); };
@@ -134,7 +138,7 @@ let kept = 0;
 async function keep(key, r) {
   const body = await r.blob(); if (body.size > BIG) return;
   const headers = new Headers(r.headers); for (const k of ['vary', 'content-encoding', 'set-cookie']) headers.delete(k);
-  headers.set('content-length', String(body.size)); headers.set('x-deepfield-saved', new Date().toISOString());
+  headers.set('content-length', String(body.size)); headers.set('x-deepfield-saved', new Date(written(r)).toISOString());
   const c = await caches.open(API); await c.put(key, new Response(body, { headers })).catch(() => { /* no room: the answer still reached the page */ });
   if (kept++ % 20 === 0) await trim(c);
 }

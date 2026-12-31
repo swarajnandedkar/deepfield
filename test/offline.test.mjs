@@ -213,13 +213,16 @@ test('keeps good answers from the app’s own server, and nobody else’s', asyn
   w.navigator.onLine = false; w.net = say('{"error":"could not connect"}', 502); assert.equal(await text(await w.ask('/api/sed?name=M87')), '{"a":1}');
 });
 test('tells the page how old an answer is, and when the server is back', async () => {
-  const w = worker(async () => new Response('{"list":[]}', { headers: { 'content-type': 'application/json' } })); await w.install(); await w.ask('/', 'navigate'); const heard = async (u) => { w.told.length = 0; await w.ask(u); return w.told.map((x) => ({ ...x })); };
-  assert.deepEqual(await heard('/api/transients?days=21'), [{ type: 'answer', key: '/api/transients?days=21', saved: null, away: null }]);
-  w.net = dead; let [m] = await heard('/api/transients?days=21'); assert.equal(m.away, 'failed'); assert.ok(Math.abs(Date.now() - Date.parse(m.saved)) < 60000);
-  [m] = await heard('/api/transients?days=7'); assert.deepEqual([m.saved, m.away], [null, 'failed'], 'nothing old is shown, but the server is gone');
-  [m] = await heard('/api/archives'); assert.equal(m.saved, null, 'the list of archives is part of the app and does not go out of date');
-  w.net = async () => new Response('{}'); [m] = await heard('/api/transients?days=21'); assert.deepEqual([m.saved, m.away], [null, null]);
-  await w.list({ offline: true, maps: {} }); [m] = await heard('/api/transients?days=21'); assert.ok(m.saved);
+  const say = (ago = 0, cache = 'public, max-age=900') => async () => new Response('{"list":[]}', { headers: { 'content-type': 'application/json', 'cache-control': cache, date: new Date(Date.now() - ago).toUTCString() } });
+  const w = worker(say()); await w.install(); await w.ask('/', 'navigate'); const list = '/api/transients?days=21', heard = async (u) => { w.told.length = 0; await w.ask(u); assert.equal(w.told.length, 1); return { ...w.told[0] }; }, near = (iso, ago = 0) => Math.abs(Date.now() - ago - Date.parse(iso)) < 5000;
+  assert.deepEqual(await heard(list), { type: 'answer', key: list, saved: null, kept: false, away: null });
+  w.net = dead; let m = await heard(list); assert.equal(m.away, 'failed'); assert.ok(m.kept && near(m.saved));
+  m = await heard('/api/transients?days=7'); assert.deepEqual([m.saved, m.away], [null, 'failed'], 'nothing old is shown, but the server is gone');
+  assert.equal((await heard('/api/archives')).saved, null, 'the list of archives is part of the app and does not go out of date');
+  // The browser's own store answers for a server that is gone: that is an old answer, and no sign of life.
+  w.net = say(600e3); m = await heard(list); assert.ok(near(m.saved, 600e3)); assert.deepEqual([m.kept, m.away], [false, 'failed']); w.net = dead; m = await heard(list); assert.ok(m.kept && near(m.saved, 600e3), 'stored later, but dated when it was written');
+  w.net = say(0, 'public, max-age=5'); assert.equal((await heard('/api/dsn')).away, null); w.net = dead; await heard(list); w.net = say(); m = await heard(list); assert.deepEqual([m.saved, m.away], [null, null]);
+  await w.list({ offline: true, maps: {} }); assert.ok((await heard(list)).kept);
 });
 test('the viewer’s start-up report never leaves', async () => {
   const w = worker(async () => new Response('x')); await w.install(); const log = 'https://alasky.unistra.fr/cgi/AladinLiteLogger/log.py?action=startup&pageUrl=http%3A%2F%2Flocalhost';
@@ -254,19 +257,20 @@ const ID = 'TEST/P/north';
  */
 async function archive() {
   const w = worker(dead), png = new Uint8Array(1000).fill(1); png.set([0x89, 0x50, 0x4e, 0x47]); await w.caches.open('deepfield-shell-v1');
-  const a = { w, base: 'https://maps.example/north', mirror: 'https://mirror.example/north', release: '2025-01-01', down: false, bad: () => null, room: Infinity, asked: [], lost: 0, cut: null, empty: false, onTile: null };
+  const a = { w, base: 'https://maps.example/north', mirror: 'https://mirror.example/north', release: '2025-01-01', down: false, bad: () => null, room: Infinity, asked: [], lost: 0, cut: null, empty: false, mute: false, onTile: null };
   const real = { caches: globalThis.caches, fetch: globalThis.fetch, MessageChannel: globalThis.MessageChannel, setTimeout: globalThis.setTimeout, navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator') };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { serviceWorker: { controller: { postMessage: (data, ports) => w.message(data, ports) }, getRegistration: async () => null } } });
   globalThis.MessageChannel = class { constructor() { this.port1 = {}; this.port2 = { postMessage: (data) => this.port1.onmessage?.({ data }) }; } };
   globalThis.setTimeout = (f, ms, ...x) => timer(f, ms / FASTER, ...x);
   globalThis.caches = { ...w.caches, open: async (n) => { const c = await w.caches.open(n); return n.startsWith('deepfield-map-') ? { ...c, put: async (k, r) => { if (/Norder/.test(k) && a.room-- <= 0) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); return c.put(k, r); } } : c; } };
-  a.has = (f) => { if (a.empty) return false; const [, o, p] = f.match(/^Norder(\d)\/Dir0\/Npix(\d+)\.png$/); return pixelCentre(+o, +p)[1] > -20 / 2 ** o; };
+  a.has = (f) => { if (a.empty) return false; const [, o, p] = f.match(/^Norder(\d)\/Dir0\/Npix(\d+)\.png$/); return +p < 12 * 4 ** o && pixelCentre(+o, +p)[1] > -20 / 2 ** o; };
   w.net = async (u) => {
     a.asked.push(u); if (/Npix/.test(u) && a.cut && a.asked.filter((x) => /Npix/.test(x)).length > a.cut.after) { a.lost = Date.now() + a.cut.ms / FASTER; a.cut = null; }
     if (a.down || Date.now() < a.lost) throw new TypeError('Failed to fetch'); await new Promise((ok) => { timer(ok, 1); }); if (Date.now() < a.lost) throw new TypeError('Failed to fetch');
     if (u.includes('MocServer')) return Response.json([{ ID, hips_service_url: a.base, hips_service_url_1: a.mirror, hips_order: '4' }]);
     const base = [a.base, a.mirror].find((b) => u.startsWith(b)), f = u.slice(base.length + 1); if (f === 'properties') return new Response(`hips_order = 4\nhips_order_min = 0\nhips_tile_format = png fits\nhips_frame = equatorial\nhips_release_date = ${a.release}\n`);
     const wrong = a.bad(f, base); if (wrong) return wrong; if (f === 'Moc.fits') return new Response('SIMPLE  = T'); if (f.includes('Allsky')) return new Response(png);
+    if (a.mute && base === a.base && !a.has(f)) throw new TypeError('Failed to fetch');   // its "no such file" is not for web pages to read
     a.onTile?.(f); return a.has(f) ? new Response(png) : new Response('', { status: 404 });
   };
   globalThis.fetch = async (u, { cache = 'default', signal } = {}) => {
@@ -313,7 +317,7 @@ for (const [how, set] of [['connection', (a) => { a.down = true; }], ['device', 
   a.bad = (f) => { if (/Norder4/.test(f)) set(a); return null; }; const r = await a.save({ area: NORTH }); assert.ok(['part', 'silent'].includes(r.state), r.state); let m = await a.list(), held = await a.files();
   assert.ok(before.every((f) => held.includes(f)), 'every file of the first save is still there'); assert.equal(m.areas[0].depth, 3); assert.equal(m.areas[0].want, 4); assert.equal(m.overview.partial, undefined); assert.deepEqual(await a.holes(), []);
   // The same with a newer version of the map, where nothing of the first save counts any more.
-  a.down = false; a.w.navigator.onLine = true; a.release = '2026-01-01'; a.bad = (f) => { if (/Norder1/.test(f)) set(a); return null; }; await a.save({ area: NORTH }).catch(() => {}); m = await a.list(); held = await a.files(); assert.ok(before.every((f) => held.includes(f))); assert.equal(m.areas[0].depth, 3); assert.equal(m.areas[0].partial, true); assert.equal(m.overview.depth, 1);
+  a.down = false; a.w.navigator.onLine = true; a.release = '2026-01-01'; a.bad = (f) => { if (f === 'Moc.fits') set(a); return null; }; await a.save({ area: NORTH }).catch(() => {}); m = await a.list(); held = await a.files(); assert.ok(before.every((f) => held.includes(f))); assert.equal(m.areas[0].depth, 3); assert.equal(m.areas[0].partial, true); assert.equal(m.overview.depth, 1);
 }));
 test('an error from the archive is not taken for an empty map', withArchive(async (a) => {
   const tile = tilePath(4, tilesFor(NORTH.ra, NORTH.dec, NORTH.radius, 4)[3], 'png');
@@ -323,9 +327,15 @@ test('an error from the archive is not taken for an empty map', withArchive(asyn
   let first = true; a.bad = (f, base) => { if (f !== tile) return null; if (base === a.mirror) return new Response('', { status: 404 }); if (first) { first = false; return new Response('', { status: 503 }); } return null; };
   assert.equal((await a.save({ area: NORTH })).state, 'saved'); assert.deepEqual(await a.holes(), []);
 }));
+test('a server whose "no such file" cannot be read is not mistaken for a lost connection', withArchive(async (a) => {
+  // At the edge of what the map covers, some tiles exist and some do not. Chandra's and MAXI's own servers are like this; their mirrors are not.
+  const edge = { ...NORTH, dec: 1, radius: 8 }; a.mute = true; const r = await a.save({ area: edge }), m = await a.list(); assert.equal(r.state, 'saved', r.message); assert.equal(m.bases[0], a.mirror); assert.ok(m.bases.includes(a.base)); assert.deepEqual(await a.holes(), []);
+  assert.ok(tilesFor(edge.ra, edge.dec, edge.radius, 4).some((p) => !a.has(tilePath(4, p, 'png')))); assert.equal((await a.save({ area: { ...NORTH, dec: -60 } })).state, 'none');
+}));
 test('an earlier copy outlives a map that has since been emptied or an archive that hangs', withArchive(async (a) => {
   await a.save({ area: NORTH }); const before = await a.files(); a.empty = true; a.release = '2026-01-01'; const r = await a.save({ area: NORTH }); assert.equal(r.state, 'none'); assert.match(r.message, /saved earlier is kept/); assert.equal((await a.list()).areas.length, 1); assert.ok((await a.files()).length >= before.length);
-  a.empty = false; a.release = '2027-01-01'; const net = a.w.net; a.w.net = (u) => (/Npix/.test(u) ? new Promise(() => {}) : net(u)); const t = Date.now(), hung = await a.save({ area: NORTH }).catch((e) => e); assert.ok(['part', 'silent'].includes(hung.state)); assert.ok(Date.now() - t < 120000 / FASTER, 'gives up after a minute or two'); assert.equal((await a.list()).areas[0].depth, 4);
+  // 26 tiles that each take half a minute to fail, twice, four at a time, would be six minutes.
+  a.empty = false; a.release = '2027-01-01'; const net = a.w.net; a.w.net = (u) => (/Norder4/.test(u) ? new Promise(() => {}) : net(u)); const t = Date.now(), hung = await a.save({ area: WIDE }); assert.equal(hung.state, 'part'); assert.ok(Date.now() - t < 150000 / FASTER, `gives up after ${Date.now() - t} ms`); assert.equal((await a.list()).areas.find((x) => x.radius === 2).depth, 4);
 }));
 test('a map removed while it is being saved is not called saved', withArchive(async (a) => {
   let n = 0; a.onTile = () => { if (++n === 12) a.w.caches.open('deepfield-maps-v1').then((c) => c.put('/_maps/manifest.json', Response.json({ version: 1, offline: false, maps: {} }))); };

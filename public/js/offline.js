@@ -77,7 +77,7 @@ async function describe(id, signal, cap = Infinity) {
   let list; try { list = JSON.parse(await (await load(`${REGISTRY}?${new URLSearchParams({ get: 'record', fmt: 'json', ID: id })}`, signal)).body.text()); } catch (e) { signal.throwIfAborted(); throw new Trouble('silent', 'The registry of sky maps did not answer.'); }
   const rec = list.find((x) => x.ID === id); if (!rec) throw new Trouble('silent', 'The registry of sky maps no longer lists this one.');
   const bases = [rec.hips_service_url]; for (let i = 1; rec[`hips_service_url_${i}`]; i++) bases.push(rec[`hips_service_url_${i}`]);
-  const all = bases.map((u) => String(u).replace(/^http:/, 'https:').replace(/\/$/, ''));
+  const all = bases.map((u) => String(u).replace(/^http:/, 'https:').replace(/\/$/, '')); let second = null;
   for (const base of all) {
     let props, text; try { props = (await load(`${base}/properties`, signal, { wait: 9000 })).body; text = await props.text(); } catch { signal.throwIfAborted(); continue; }
     if (!/^\s*hips_\w+\s*=/m.test(text)) continue;   // a web page, not a map
@@ -86,8 +86,13 @@ async function describe(id, signal, cap = Infinity) {
     const format = ['webp', 'png', 'jpeg'].find((f) => formats.includes(f)); if (!format) throw new Trouble('silent', 'This map has no picture version to save.');
     const order = Math.min(cap, +read('hips_order'));
     if (order < +read('hips_order')) { props = new Blob([text.replace(/^(\s*hips_order\s*=).*$/m, `$1 ${order}`)]); rec.hips_order = String(order); }
-    return { base, bases: all, props, record: new Blob([JSON.stringify([rec])], { type: 'application/json' }), ext: EXT[format], order, min: +(read('hips_order_min') || 0), frame: read('hips_frame') || 'equatorial', width: +read('hips_tile_width') || 512, release: read('hips_release_date') || null };
+    const found = { base, bases: [base, ...all.filter((x) => x !== base)], props, record: new Blob([JSON.stringify([rec])], { type: 'application/json' }), ext: EXT[format], order, min: +(read('hips_order_min') || 0), frame: read('hips_frame') || 'equatorial', width: +read('hips_tile_width') || 512, release: read('hips_release_date') || null };
+    // Some servers answer "no such file" in a way that browsers keep from the page, so it looks like a lost connection. Ask for a tile that cannot
+    // exist, and take the first server whose no can be read. Without that, tiles outside the map's coverage would count as missing.
+    if (all.length === 1 || await load(`${base}/Norder3/Dir0/Npix9999.${found.ext}`, signal, { wait: 9000 }).then((r) => r.status === 404, () => false)) return found;
+    signal.throwIfAborted(); second ||= found;
   }
+  if (second) return second;
   throw new Trouble('silent', 'Its server did not answer.');
 }
 
@@ -188,7 +193,7 @@ async function save(id, want, ctl) {
   if (gone) return { state: 'stopped', message: 'This map was removed while it was being saved.', bytes: 0 };
   if (stopped) return { state: stopped.state, message: stopped.state === 'stopped' && !some ? 'Nothing had arrived yet.' : stopped.message, bytes: fetched };
   if (full) return { state: 'full', message: `${n(stored)} files were saved before the browser ran out of room.`, bytes: fetched };
-  if (failed) return { state: 'part', message: `${n(failed)} of ${n(done)} files did not arrive${dead ? ', because its server stopped answering or the connection was lost' : ''}.${none ? '' : ' What did is kept.'}`, bytes: fetched };
+  if (failed) return { state: 'part', message: `${n(failed)} of ${n(done)} files did not arrive${dead ? ', because its server stopped answering or the connection was lost' : ''}.${none ? '' : ' The rest are kept.'}`, bytes: fetched };
   if (none) return { state: 'none', message: keep ? 'The archive now says that this map has nothing here. The copy saved earlier is kept.' : want.overview ? 'This map has nothing at this place. Its overview is saved.' : 'This map has nothing at this place, so nothing was saved.', bytes: fetched };
   const left = area ? d.order - area.depth : 0;
   return { state: 'saved', message: `${stored ? `${megabytes(fetched)} in ${n(stored)} files` : 'Everything was already here'}${short || left ? `, at ${sharpness(left)}` : ''}.`, bytes: fetched };
@@ -372,7 +377,7 @@ export async function show(root, params) {
     if (!ids.length) return fill(list, h('p', { class: 'dim' }, net?.offline ? 'No maps are saved in this browser, and there is no connection to save any now. When you have one, come back here first.' : 'No maps are saved yet. Pick a place and tick some maps to start.'));
     // Another tab can have started to save a map since this list was drawn.
     const drop = async (id, part) => { const done = await forget(id, part); await refresh(); if (gone) return; drawForm(); if (!done) checked.textContent = `${saved.maps[id]?.name || 'That map'} is being saved in another tab. Cancel it there first, or wait until it has finished.`; };
-    const line = (id, x, a, whole, busy) => h('li', null, h('span', null, whole ? 'Whole sky, low detail' : a.radius >= WHOLE ? 'Whole sky, all detail' : `${a.name}, ${wide(a)}`, h('small', null, [megabytes(a.bytes || 0), day(a.at), a.partial ? (elsewhere.has(id) ? 'being saved in another tab' : 'only partly saved') : !whole && x.order > a.depth && sharpness(x.order - a.depth)].filter(Boolean).join(', '))),
+    const line = (id, x, a, whole, busy) => h('li', null, h('span', null, whole ? 'Whole sky, low detail' : a.radius >= WHOLE ? 'Whole sky, all detail' : `${a.name}, ${wide(a)}`, h('small', null, a.partial && elsewhere.has(id) ? 'being saved in another tab' : [megabytes(a.bytes || 0), day(a.at), a.partial ? 'only partly saved' : !whole && x.order > a.depth && sharpness(x.order - a.depth)].filter(Boolean).join(', '))),
       h('span', { class: 'row' }, a.partial && !busy && !net?.offline && h('button', { class: 'btn', onclick: () => start([whole ? { id, overview: true, area: null } : { id, overview: false, area: { ...a, detail: Math.max(0, x.order - a.want) } }]) }, 'Finish saving'),
         !a.partial && h('a', { class: 'btn', href: `#/sky?${new URLSearchParams(whole || a.radius >= WHOLE ? { t: 'Galactic Centre', ra: 266.4168, dec: -29.0078, fov: 60, s: id } : { t: a.name, ra: a.ra, dec: a.dec, fov: +Math.min(60, a.radius * 2).toFixed(3), s: id })}`, 'aria-label': `Show ${x.name} at ${whole ? 'the whole sky' : a.name}` }, 'Show'),
         h('button', { class: 'btn', disabled: busy, 'aria-label': `Remove ${whole ? 'the overview' : a.name} from ${x.name}`, onclick: () => drop(id, whole ? 'overview' : a) }, 'Remove')));

@@ -92,7 +92,7 @@ export async function bestAt(maps, ra, dec, kind = null) {
 
 // ---------- Saying so, on every page ----------
 let server = null;   // how this app's own address did when last asked: null, 'failed' or 'slow'
-const older = new Map();   // address of an answer on this page -> when it was saved
+const older = new Map();   // address of an answer on this page that is not new -> { saved: when it was written, kept: the worker had stored it }
 const pageName = () => location.hash.replace(/^#\/?/, '').split('?')[0];
 /** The sentence for a page that shows old answers. dates: when they were saved. */
 export function aged(dates, why) {
@@ -109,14 +109,15 @@ async function badge() {
   if (!why) now?.remove(); else if (now?.textContent !== text) { now?.remove(); bar?.append(h('a', { id: 'offnow', class: 'offnow', href: '#/offline' }, text)); }
   // Made once and then only filled, so that screen readers hear each new sentence.
   let strip = document.getElementById('offold'); if (!strip && bar) bar.after(strip = h('p', { id: 'offold', class: 'offold', role: 'status' }));
-  const say = aged([...older.values()].sort(), why) || ''; if (!strip || strip.dataset.say === say) return; strip.dataset.say = say;
+  // With a connection, an answer the browser held on to for a few minutes is nothing to mention.
+  const say = aged([...older.values()].filter((x) => x.kept || why).map((x) => x.saved).sort(), why) || ''; if (!strip || strip.dataset.say === say) return; strip.dataset.say = say;
   fill(strip, say && h('span', null, say), say && !why && h('button', { onclick: () => location.reload() }, 'Load the latest'));
 }
 let soon = 0;
 /** The worker reports every answer it hands to this page. */
 function heard({ data }) {
   if (data?.type !== 'answer') return;
-  if (data.saved) older.set(data.key, data.saved); else older.delete(data.key);
+  if (data.saved) older.set(data.key, { saved: data.saved, kept: data.kept }); else older.delete(data.key);
   server = data.away; clearTimeout(soon); soon = setTimeout(badge, 60);
 }
 // Runs once when the app starts. The app works without any of this.
