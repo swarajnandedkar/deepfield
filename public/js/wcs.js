@@ -19,6 +19,8 @@ export function parseFits(buf) {
 }
 /** Pan-STARRS stores brightness on an asinh scale (Waters et al. 2020); this restores true, linear brightness. */
 export function linearise(img, soften = 1, offset = 0) { const a = 2.5 / Math.LN10; for (let i = 0; i < img.data.length; i++) img.data[i] = offset + soften * 2 * Math.sinh(img.data[i] / a); return img; }
+/** The archive's red and infrared Pan-STARRS maps are on that scale but the blue one is not. Compressed values never pass about 30, so look before undoing it. */
+export function lineariseMap(img) { let top = -Infinity; for (const v of img.data) if (v > top) top = v; return top < 40 ? linearise(img) : img; }
 export function wcsFrom(h) {
   const n = (k, d = 0) => (h[k] === undefined || h[k] === '' ? d : Number(h[k])); let cd;
   if (h.CD1_1 !== undefined) cd = [n('CD1_1'), n('CD1_2'), n('CD2_1'), n('CD2_2')];

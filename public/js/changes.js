@@ -52,17 +52,44 @@ function lightAt(z, N, x, y, radius = 3.5) {
  * a and b are aligned grids in sigmas (see normalise), a the earlier. linear: both record true brightness; plates and stretched pictures do not.
  * Returns candidates, strongest first. None is a discovery until someone has looked at it.
  */
-export function compare(a, b, N, { linear = true, reach = 60, strong = 12, step = 0.8, match = 2.6 } = {}) {
+/**
+ * New stars do not come in straight rows; the spikes of a bright star and the trails of satellites do. Five or more marks of one kind within
+ * two pixels of a line, and closer together than chance would put them, are set aside. Returns { rest, rows } with rows the number of lines.
+ */
+export function straight(items, { least = 5, wide = 2 } = {}) {
+  let rest = items, rows = 0;
+  for (const kind of ['new', 'gone']) for (;;) {
+    const set = rest.filter((q) => q.kind === kind).slice(0, 80); let best = [];
+    for (let i = 0; i < set.length; i++) for (let j = i + 1; j < set.length; j++) {
+      const p = set[i], dx = set[j].x - p.x, dy = set[j].y - p.y, L = Math.hypot(dx, dy); if (L < 6) continue;
+      const on = set.filter((q) => Math.abs((q.x - p.x) * dy - (q.y - p.y) * dx) / L <= wide); if (on.length <= best.length) continue;
+      // Along the line, the marks must follow each other at under a fifth of its length on the whole, so that scattered ones do not count.
+      const at = on.map((q) => ((q.x - p.x) * dx + (q.y - p.y) * dy) / L).sort((a, b) => a - b), gaps = at.slice(1).map((v, k) => v - at[k]); if (Math.max(...gaps) < Math.max(25, 0.4 * (at.at(-1) - at[0]))) best = on;
+    }
+    if (best.length < least) break; rows++; rest = rest.filter((q) => !best.includes(q));
+  }
+  return { rest, rows };
+}
+/** How much darkening a star left on a plate: everything joined to its middle that stands clear of the grain. Bright stars make larger dots, not darker ones. Returns { sum, reach } with reach the dot's radius. */
+export function dot(z, N, s, level = 4, most = 2500) {
+  const from = Math.round(s.y) * N + Math.round(s.x), seen = new Set([from]), queue = [from]; let sum = level;
+  while (queue.length && seen.size < most * 2) { const o = queue.pop(), v = z[o]; if (!(v > level)) continue; sum += v; const x = o % N, y = (o / N) | 0; if (x > 0 && !seen.has(o - 1)) { seen.add(o - 1); queue.push(o - 1); } if (x < N - 1 && !seen.has(o + 1)) { seen.add(o + 1); queue.push(o + 1); } if (y > 0 && !seen.has(o - N)) { seen.add(o - N); queue.push(o - N); } if (y < N - 1 && !seen.has(o + N)) { seen.add(o + N); queue.push(o + N); } }
+  return { sum, reach: Math.sqrt(seen.size / Math.PI) };
+}
+export function compare(a, b, N, { linear = true, plates = false, reach = 60, strong = 12, step = 0.8, match = 2.6 } = {}) {
   const A = sources(a, N), B = sources(b, N), pairs = [], usedB = new Set(), loneA = [], loneB = [];
   for (const s of A) { const t = nearest(s, B.filter((q) => !usedB.has(q)), match); if (t) { usedB.add(t); pairs.push([s, t]); } else loneA.push(s); }
   for (const t of B) if (!usedB.has(t)) loneB.push(t);
-  if (pairs.length < 3) return { pairs: pairs.length, found: [A.length, B.length], items: [], thin: true };
+  if (pairs.length < 3) return { pairs: pairs.length, found: [A.length, B.length], items: [], rows: 0, thin: true };
   const good = pairs.filter(([s, t]) => s.snr > strong && t.snr > strong), use = good.length >= 5 ? good : pairs, zero = median(use.map(([s, t]) => Math.log10(t.flux / s.flux))), scatter = 1.4826 * median(use.map(([s, t]) => Math.abs(Math.log10(t.flux / s.flux) - zero))), k = 10 ** zero, items = [];
   // Faintest thing each image shows reliably, on its own scale.
   const floor = (list) => { const f = list.filter((s) => s.snr > 6).map((s) => s.flux).sort((p, q) => p - q); return f.length ? f[Math.floor(f.length * 0.1)] : Infinity; }, seenA = floor(A), seenB = floor(B);
+  // Glass plates do not record brightness in proportion, so ask instead how many stars about as bright as this one the other image does show.
+  // Nine in ten of the twelve closest in brightness must be there before the absence of one means anything.
+  const paired = new Set(pairs.flat()), order = new Map(); const company = (s, list) => { let r = order.get(list); if (!r) order.set(list, r = [...list].sort((p, q) => q.flux - p.flux)); const i = r.indexOf(s), from = Math.max(0, Math.min(r.length - 13, i - 8)), near = r.slice(from, from + 13).filter((q) => q !== s); return near.length >= 8 && near.filter((q) => paired.has(q)).length >= 0.9 * near.length; };
   // "Missing" means: bright enough that the other image must have shown it, and nothing like enough light at that spot.
-  const missing = (s, other, expected, limit) => { if (!(s.snr > strong && expected > limit * 3)) return false; const f = lightAt(other, N, s.x, s.y); return f === f && f < expected * 0.25; };
-  const gone = loneA.filter((s) => missing(s, b, s.flux * k, seenB)), fresh = loneB.filter((t) => missing(t, a, t.flux / k, seenA)), taken = new Set(), dm = (s, t) => Math.abs(Math.log10(t.flux / s.flux) - zero), move = (s, t) => { taken.add(s); taken.add(t); items.push({ kind: 'moved', from: { x: s.x, y: s.y }, x: t.x, y: t.y, px: Math.hypot(s.x - t.x, s.y - t.y), snr: Math.min(s.snr, t.snr) }); };
+  const missing = (s, other, expected, limit, list) => { if (!(s.snr > (linear ? strong : strong * 1.6) && (expected > limit * 3 ? linear || company(s, list) : !linear && company(s, list)))) return false; const f = lightAt(other, N, s.x, s.y); return f === f && f < expected * 0.25; };
+  const gone = loneA.filter((s) => missing(s, b, s.flux * k, seenB, A)), fresh = loneB.filter((t) => missing(t, a, t.flux / k, seenA, B)), taken = new Set(), dm = (s, t) => Math.abs(Math.log10(t.flux / s.flux) - zero), move = (s, t) => { taken.add(s); taken.add(t); items.push({ kind: 'moved', from: { x: s.x, y: s.y }, x: t.x, y: t.y, px: Math.hypot(s.x - t.x, s.y - t.y), snr: Math.min(s.snr, t.snr) }); };
   for (const s of gone) { let best = null, cost = Infinity; for (const t of fresh) { if (taken.has(t)) continue; const d = Math.hypot(s.x - t.x, s.y - t.y), m = dm(s, t), c = d * (1 + 3 * m); if (d < reach && m < 0.25 + 1.5 * scatter && c < cost) { cost = c; best = t; } } if (best) move(s, best); }
   // A nearby star can cross the whole field in decades. Pair far-apart ones only when both are among the brightest here.
   const topA = new Set(A.slice(0, 12)), topB = new Set(B.slice(0, 12));
@@ -71,13 +98,31 @@ export function compare(a, b, N, { linear = true, reach = 60, strong = 12, step 
   if (!linear) { const p = gone.filter((s) => !taken.has(s)), q = fresh.filter((t) => !taken.has(t)); if (p.length === 1 && q.length === 1 && topB.has(q[0])) move(p[0], q[0]); }
   for (const s of gone) if (!taken.has(s)) items.push({ kind: 'gone', x: s.x, y: s.y, snr: s.snr });
   for (const t of fresh) if (!taken.has(t)) items.push({ kind: 'new', x: t.x, y: t.y, snr: t.snr });
+  const burns = [];   // stars too bright for one of the detectors
   // Brightness changes are judged against stars of similar brightness, because detectors saturate and bright stars then all read low together.
   if (linear && good.length >= 10) {
     const g = good.map(([s, t]) => ({ s, t, l: Math.log10(s.flux), r: Math.log10(t.flux / s.flux) })).sort((p, q) => p.l - q.l);
-    g.forEach((p, i) => { const from = Math.max(0, Math.min(g.length - 9, i - 4)), near = g.slice(from, from + 9).filter((q) => q !== p).map((q) => q.r), m = median(near), sd = Math.max(scatter, 1.4826 * median(near.map((v) => Math.abs(v - m)))), mag = -2.5 * (p.r - m);
+    // Stars that burn out do so from the brightest down. When most of the very brightest changed the same way, two at least, that is the detector and not the sky.
+    // Brightest means in either image, since a burnt-out star reads low in the one it burnt.
+    const by = (p) => -2.5 * (p.r - zero), top = [...g].sort((p, q) => Math.max(q.s.flux * k, q.t.flux) - Math.max(p.s.flux * k, p.t.flux)).slice(0, 12), burnt = new Set();
+    for (const sign of [1, -1]) { let hits = 0, cut = 0; top.forEach((p, i) => { if (by(p) * sign > step * 0.6) hits++; if (hits >= 2 && hits >= 0.6 * (i + 1)) cut = i + 1; }); for (const p of top.slice(0, cut)) if (by(p) * sign > step * 0.6) { burnt.add(p); burns.push(p.s); } }
+    g.forEach((p, i) => { if (burnt.has(p)) return; const from = Math.max(0, Math.min(g.length - 9, i - 4)), near = g.slice(from, from + 9).filter((q) => q !== p).map((q) => q.r), m = median(near), sd = Math.max(scatter, 1.4826 * median(near.map((v) => Math.abs(v - m)))), mag = -2.5 * (p.r - m);
       if (Math.abs(mag) > Math.max(step, 5 * 2.5 * sd) && p.s.flux * k > seenB * 3 && p.t.flux / k > seenA * 3) items.push({ kind: mag < 0 ? 'brighter' : 'fainter', x: p.t.x, y: p.t.y, mag: Math.abs(mag), snr: Math.min(p.s.snr, p.t.snr) }); });
   }
-  return { pairs: pairs.length, found: [A.length, B.length], zero, scatter, items: items.sort((p, q) => q.snr - p.snr) };
+  // On plates only large changes can be told, by company: stars whose dots were the same size then should still have dots of one size now.
+  if (plates && good.length >= 14) {
+    const g = good.map(([s, t]) => { const d = [dot(a, N, s), dot(b, N, t)]; return { s, t, v: d.map((q) => q.sum), reach: Math.max(d[0].reach, d[1].reach) }; });
+    // Where two dots run into each other, their sizes say nothing about either star.
+    const alone = (p) => ![[A, p.s], [B, p.t]].some(([list, me]) => list.some((q) => q !== me && Math.hypot(q.x - me.x, q.y - me.y) < p.reach + 4));
+    for (const [i, j, kind] of [[0, 1, 'brighter'], [1, 0, 'fainter']]) for (const p of g) {
+      const peers = g.filter((q) => q !== p).map((q) => [Math.abs(Math.log(q.v[i] / p.v[i])), q.v[j]]).sort((x, y) => x[0] - y[0]).slice(0, 8), now = peers.map((q) => q[1]);
+      if (peers[7][0] < 1.1 && p.v[j] > 4 * median(now) && p.v[j] > 1.8 * Math.max(...now) && alone(p)) items.push({ kind, rough: true, x: p.t.x, y: p.t.y, snr: Math.max(p.s.snr, p.t.snr) });
+    }
+  }
+  // The trail of light a burnt-out star spills along its column is no object, and neither is the star itself when its burnt middle seems to have shifted.
+  const spill = (q) => (q.kind === 'new' || q.kind === 'gone') && (burns.some((s) => Math.hypot(s.x - q.x, s.y - q.y) < 16) || (linear && q.snr > 200 && (q.kind === 'new' ? loneA : loneB).some((s) => !taken.has(s) && s.snr > 200 && Math.hypot(s.x - q.x, s.y - q.y) < 9)));
+  const kept = items.filter((q) => !spill(q)).sort((p, q) => q.snr - p.snr), { rest, rows } = straight(kept);
+  return { pairs: pairs.length, found: [A.length, B.length], zero, scatter, items: rest, rows };
 }
 /** Later minus earlier, after putting both on one brightness scale. Positive where the later image is brighter. */
 export function difference(a, b, N, zero = 0) {
@@ -107,16 +152,16 @@ export function study(a, b, { ra, dec, fov, N }, lay) {
   const scale = (fov * 3600) / N, wa = Math.max(1, a.res / scale), wb = Math.max(1, b.res / scale), A = normalise(lay(a.img, ra, dec, fov, N)); let B = normalise(lay(b.img, ra, dec, fov, N));
   if (!A || !B) return { A, B, empty: !A ? 'a' : 'b' };
   const { shift, src, ...laid } = lineUp(sources(A.z, N), sources(B.z, N), b.img, [ra, dec, fov, N], lay) || {}; if (shift) B = laid;
-  return { A, B, shift: shift ? { arcsec: Math.hypot(shift.dx, shift.dy) * scale, from: shift.n } : null, ...pairUp(A.z, B.z, N, { wa, wb, linear: a.linear && b.linear, merged: a.merged || b.merged }) };
+  return { A, B, shift: shift ? { arcsec: Math.hypot(shift.dx, shift.dy) * scale, from: shift.n } : null, ...pairUp(A.z, B.z, N, { wa, wb, linear: a.linear && b.linear, plates: !a.linear && !b.linear, merged: a.merged || b.merged }) };
 }
 /**
  * The comparison itself, for two grids that are already lined up (a the earlier). wa, wb: their sharpness in grid pixels.
  * Both are brought to the same sharpness, searched for changes, put on one brightness scale and subtracted. seen is the share of the field both cover.
  */
-export function pairUp(a, b, N, { wa = 1, wb = 1, linear, merged = false } = {}) {
+export function pairUp(a, b, N, { wa = 1, wb = 1, linear, plates = false, merged = false } = {}) {
   const x = normalise(soften(a, N, wa, wb))?.z || a, y = normalise(soften(b, N, wb, wa))?.z || b,
     // Surveys stacked from many nights carry stacking flaws, so only flag what is unmistakable in them.
-    result = compare(x, y, N, { linear, strong: merged ? 40 : 12 });
+    result = compare(x, y, N, { linear, plates, strong: merged ? 40 : 12 });
   return { linear, seen: overlap(a, b), ...result, diff: difference(x, y, N, result.zero) };
 }
 /** How strong the strongest candidate in a list is: its signal-to-noise ratio, or 0 for an empty list. */
@@ -136,7 +181,7 @@ export function changeIn(frames, i, view) {
   const a = frames[referenceFor(view, i)], b = frames[i]; if (!a || !b) return null;
   // Processed pictures hide faint light and burn out bright stars, so nothing is judged automatically from them.
   if (a.f.picture || b.f.picture) return { picture: true, items: [] };
-  const r = pairUp(a.z, b.z, Math.sqrt(b.z.length), { wa: a.w, wb: b.w, linear: a.f.linear && b.f.linear, merged: a.f.merged || b.f.merged });
+  const r = pairUp(a.z, b.z, Math.sqrt(b.z.length), { wa: a.w, wb: b.w, linear: a.f.linear && b.f.linear, plates: !a.f.linear && !b.f.linear, merged: a.f.merged || b.f.merged });
   // A cosmic ray striking the detector leaves a mark sharper than any star. Something that appears or vanishes and is that sharp is set aside, and counted.
   const hit = (it) => {
     const f = it.kind === 'new' ? b : it.kind === 'gone' ? a : null; if (!f || !f.f.linear || f.f.merged) return false;

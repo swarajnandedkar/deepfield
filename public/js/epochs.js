@@ -1,13 +1,13 @@
 // Dated images of one place. Shared by the Timeline, the watch list and the hunts.
 import { api, day } from './dom.js';
-import { parseFits, linearise } from './wcs.js';
+import { parseFits, lineariseMap } from './wcs.js';
 
 export const N = 400;   // side of the common grid that images are laid on, in pixels
 export const NOW = new Date().getFullYear() + new Date().getMonth() / 12;
-export const SOURCES = ['merged', 'plates', 'ps1', 'ptf', 'ztf', 'skymapper', 'hubble'];
-export const SOURCE_NAMES = { ps1: 'Pan-STARRS', ptf: 'PTF', ztf: 'ZTF', plates: 'the plate archive', skymapper: 'SkyMapper', hubble: 'Hubble', merged: 'the survey list' };
+export const SOURCES = ['merged', 'plates', 'ps1', 'ptf', 'ztf', 'skymapper', 'hubble', 'legacy', 'wise', 'vlass', 'harvard'];
+export const SOURCE_NAMES = { ps1: 'Pan-STARRS', ptf: 'PTF', ztf: 'ZTF', plates: 'the plate archive', skymapper: 'SkyMapper', hubble: 'Hubble', legacy: 'DECam, Bok and Mayall', wise: 'WISE and NEOWISE', vlass: 'the VLA Sky Survey', harvard: 'the Harvard plates', merged: 'the survey list' };
 // Widest field, in arcminutes, that each cutout service handles well.
-export const LIMITS = { ps1: 20, ptf: 20, ztf: 20, skym: 10, hla: 6 };
+export const LIMITS = { ps1: 20, ptf: 20, ztf: 20, skym: 10, hla: 6, hst: 2.5, ls: 10, vla: 10, wise: 40, dasch: 20 };
 export const inWidth = (e, arcmin) => arcmin <= (LIMITS[e.id.split(':')[0]] || 60);
 
 export const when = (e) => (e.date ? day(e.date) : `${e.from} to ${Math.min(e.to, Math.floor(NOW))}`);
@@ -27,7 +27,7 @@ export const inOn = (e, o) => `${sameYear(e, o) ? 'on' : 'in'} ${tell(e, o)}`;
 export async function fetchEpoch(e, place, signal) {
   const r = await fetch(`/api/epochimage?${new URLSearchParams({ id: e.id, ra: place.ra, dec: place.dec, fov: place.fov, ...(e.wcs ? { scale: (Math.abs(e.wcs.cd[0]) * 3600).toFixed(4) } : {}) })}`, { signal });
   if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || `HTTP ${r.status}`);
-  if (/fits/.test(r.headers.get('content-type'))) { const im = parseFits(await r.arrayBuffer()); if (e.asinh) linearise(im); return { img: im, res: e.res, linear: !e.plate, merged: !!e.merged }; }
+  if (/fits/.test(r.headers.get('content-type'))) { const im = parseFits(await r.arrayBuffer()); if (e.asinh) lineariseMap(im); return { img: im, res: e.res, linear: !e.plate, merged: !!e.merged }; }
   // A picture cutout: its geometry comes from the full image it was cut from.
   const w = JSON.parse(r.headers.get('x-wcs') || 'null') || e.wcs, size = Number(r.headers.get('x-size')), bmp = await createImageBitmap(await r.blob()), c = document.createElement('canvas');
   c.width = bmp.width; c.height = bmp.height; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0);
