@@ -121,7 +121,7 @@ export async function show(root, params) {
   function saveHere() {
     const [ra, dec] = al ? al.getRaDec() : [st.target.ra, st.target.dec], fov = al ? al.getFov()[0] : st.target.fov, near = separation(st.target, { ra, dec }) < fov / 4;
     const p = near ? st.target : { name: `${ra.toFixed(3)}, ${dec >= 0 ? '+' : ''}${dec.toFixed(3)}`, ra, dec };
-    location.hash = `#/offline?${new URLSearchParams({ t: p.name, ra: +p.ra.toFixed(5), dec: +p.dec.toFixed(5), w: +Math.min(10, fov).toFixed(3), ...(st.survey.band === 'optical' ? {} : { s: st.survey.id }) })}`;
+    location.hash = `#/offline?${new URLSearchParams({ t: p.name, ra: +p.ra.toFixed(5), dec: +p.dec.toFixed(5), w: +Math.min(10, fov).toFixed(3), s: st.survey.id })}`;
   }
 
   // ---------- Without a connection ----------

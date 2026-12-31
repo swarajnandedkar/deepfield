@@ -95,6 +95,8 @@ export async function saveMap(id, want, ctl) {
   // List the map before its first file arrives, so that whatever is stored can be seen and removed even if the tab closes half-way.
   await change((m) => {
     const x = m.maps[id] ||= { overview: null, areas: [], files: 0, bytes: 0 }; Object.assign(x, want.label, { frame: d.frame, width: d.width, order: d.order, min: d.min, bases: d.bases, ext: d.ext, release: d.release });
+    // The archive has replaced this map: what else is saved of it is now out of date, and is offered for finishing.
+    if (fresh) { for (const a of x.areas) a.partial = true; if (x.overview) x.overview.partial = true; if (before) before.partial = true; }
     if (want.overview && !x.overview) x.overview = { depth: -1, want: low, at: new Date().toISOString(), partial: true, bytes: 0 };
     if (area) { x.areas = x.areas.filter((a) => !same(a, area)); x.areas.push(area); }
   });
@@ -182,7 +184,7 @@ const named = (id) => { const s = [...RADIO_STOPS, ...STOPS].find((x) => x.id ==
 
 export async function show(root, params) {
   let gone = false, maps = null, saved = { offline: false, maps: {} }, here = null, coverCtl = null, coverNote = '', net = null, run = null, room = null;
-  const st = { place: null, radius: 0.5, detail: 0, overview: true, picked: new Set() };
+  const st = { place: null, radius: 0.5, detail: 0, overview: true, picked: new Set(), asked: null };   // asked: the map named in the address
   const page = h('section', { class: 'page offline' }), top = h('div', { class: 'offtop' }), form = h('div', { class: 'out' }), work = h('div', { class: 'out offwork', role: 'group', 'aria-label': 'Progress' }), list = h('div', { class: 'out' });
   root.append(page);
   fill(page, h('h1', null, 'Offline'), h('p', { class: 'lede' }, 'Save sky maps in this browser, then look around the sky without a connection. Radio, microwave, infrared, ultraviolet, X-ray and gamma-ray maps can be saved. Visible-light surveys are not offered, because their pictures are too large to keep in a browser.'));
@@ -266,6 +268,7 @@ export async function show(root, params) {
       h('div', { class: 'find' }, h('label', null, 'Width', h('select', { id: 'offw', disabled: Boolean(run), onchange: (e) => { st.radius = +e.target.value; drawForm(); cover(); } }, WIDTHS.map(([v, t]) => h('option', { value: String(v), selected: v === st.radius }, t)))),
         h('label', null, 'Detail', h('select', { id: 'offd', disabled: Boolean(run), onchange: (e) => { st.detail = +e.target.value; drawForm(); } }, DETAIL.map(([v, t]) => h('option', { value: String(v), selected: v === st.detail }, t))))),
       h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'offo', checked: st.overview, disabled: Boolean(run), onchange: (e) => { st.overview = e.target.checked; drawForm(); } }), 'Also save each map’s whole sky at low detail, so there is something to see when you zoom out or move away'),
+      st.asked && !known(st.asked) && h('p', { class: 'warn' }, STOPS.some((x) => x.id === st.asked && x.band === 'optical') ? `${named(st.asked).name} is a visible-light survey, too large to save. These maps show the same place in other kinds of light.` : `${named(st.asked).name} is not one of the maps that can be saved. Pick from the ones below.`),
       coverNote && h('p', { class: 'warn' }, coverNote),
       h('div', { class: 'split' }, h('h3', null, 'Maps'), h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', id: 'offall', disabled: Boolean(run), onclick: () => { st.picked = new Set(all.map((t) => t.id)); drawForm(); } }, `Tick all ${n(all.length)}`), h('button', { class: 'btn', type: 'button', id: 'offnone', disabled: Boolean(run) || !st.picked.size, onclick: () => { st.picked.clear(); drawForm(); } }, 'Untick all'))),
       KINDS.map(([k, t]) => { const l = maps.filter((x) => x.kind === k); return l.length > 0 && h('fieldset', { class: 'offkind' }, h('legend', null, swatch(k), t), h('ul', null, l.map(row))); }),
@@ -354,7 +357,7 @@ export async function show(root, params) {
     const ra = Number(p.get('ra')), dec = Number(p.get('dec')), w = Number(p.get('w'));
     if (p.has('ra') && p.has('dec') && ra >= 0 && ra < 360 && Math.abs(dec) <= 90) st.place = { name: (p.get('t') || `${ra}, ${dec}`).slice(0, 80), ra, dec };
     if (w > 0) st.radius = (WIDTHS.find(([r]) => r * 2 >= w * 0.99) || WIDTHS[4])[0];
-    if (p.get('s')) st.picked = new Set([p.get('s')]);
+    if (p.get('s')) { st.asked = p.get('s'); st.picked = new Set([st.asked]); }
     st.place ||= spot() || PLACES.find((x) => x.name === 'Centaurus A'); here = null;
     if (maps) { drawForm(); cover(); }
   }

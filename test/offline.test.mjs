@@ -217,6 +217,7 @@ test('a save that goes wrong keeps what it has and never costs an earlier one', 
     const files = m.files; a.room = 3; r = await a.save({ overview: true, area: NORTH }); assert.equal(r.state, 'full'); m = await a.list(); assert.equal(m.areas[0].depth, 4); assert.equal(m.areas[0].partial, undefined); assert.equal(m.overview.partial, true); assert.equal(m.files, files + 3); a.room = Infinity;
     const stop = new AbortController(); stop.abort(); await assert.rejects(a.save({ overview: true }, stop.signal)); assert.equal((await a.list()).areas.length, 1);
     // A newer version of the map replaces every tile; what was asked for in less detail keeps its finer tiles.
-    a.release = '2026-01-01'; a.asked.length = 0; r = await a.save({ area: { ...NORTH, detail: 2 } }); m = await a.list(); assert.equal(m.release, '2026-01-01'); assert.equal(m.areas[0].depth, 4); assert.ok(a.asked.filter((u) => /Norder4/.test(u)).length > 5);
+    await a.save({ overview: true, area: { ...NORTH, ra: 90 } }); a.release = '2026-01-01'; a.asked.length = 0; r = await a.save({ area: { ...NORTH, detail: 2 } }); m = await a.list(); assert.equal(m.release, '2026-01-01'); const mine = m.areas.find((x) => x.ra === NORTH.ra), other = m.areas.find((x) => x.ra === 90); assert.equal(mine.depth, 4); assert.equal(mine.partial, undefined); assert.ok(a.asked.filter((u) => /Norder4/.test(u)).length > 5);
+    assert.equal(other.partial, true, 'other places of the same map are marked as out of date'); assert.equal(m.overview.partial, true);
   } finally { a.end(); }
 });
