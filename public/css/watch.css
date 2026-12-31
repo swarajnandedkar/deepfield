@@ -32,4 +32,6 @@ input[type=time]{min-height:44px;padding:0 12px;border-radius:6px;border:1px sol
 blockquote{margin:0;padding-left:14px;border-left:3px solid var(--line);color:var(--ink)}blockquote small{display:block}
 #cn{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;min-height:260px}.checkout .row [role=status]{align-self:center}
 @media(max-width:900px){.checktop{grid-template-columns:minmax(0,1fr)}}
+/* On a phone each row of the results becomes two lines, so that long catalogue names stay readable. */
+@media(max-width:560px){.near1 thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.near1 tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;padding:10px 0;border-bottom:1px solid #26221d}.near1 tr td{border:0;padding:0;min-width:0!important}.near1 td:nth-child(3){grid-area:1/2;text-align:right!important}.near1 td:nth-child(4){grid-area:2/2;text-align:right;font-size:14px;color:var(--dim);max-width:38vw}.near1 td:nth-child(2){font-size:15px;color:#d6cfc0}}
 @media(max-width:560px){.finding{grid-template-columns:minmax(0,1fr);padding:14px}.finding .ftext{grid-column:1/-1}.checkform label{flex:1 1 46%}.checkform .wide1{flex-basis:100%}.checkform .btn{flex:1 0 100%}.begin li{align-items:flex-start}}

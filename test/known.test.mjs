@@ -144,6 +144,12 @@ test('services that do not answer are named, the answer is not kept, and the far
   assert.equal((await call('bodies?ra=26&dec=-2&at=2019-10-15')).body.services[0].state, 'failed');
 });
 
+test('without a marker the Transient Name Server is never contacted, and the Minor Planet Center form never at all', async () => {
+  const before = globalThis.fetch, hosts = new Set(), agents = new Set(); delete process.env.TNS_MARKER; globalThis.fetch = async (u, o) => { hosts.add(new URL(u).host); agents.add(o.headers['user-agent']); throw new TypeError('no network in tests'); };
+  try { for (const q of ['known?ra=210.9&dec=20.3', 'bodies?ra=210.9&dec=20.3&at=2026-01-02', ...['ztf', 'ps1', 'gaia', 'alerce', 'dasch'].map((x) => `history?ra=210.9&dec=20.3&source=${x}`), 'newalerts?ra=210.9&dec=20.3&r=60&since=2026-01-01']) await call(q); } finally { globalThis.fetch = before; }
+  assert.ok(hosts.size > 10); assert.ok(![...hosts].some((h) => /wis-tns|minorplanetcenter/.test(h)), [...hosts].join()); assert.deepEqual([...agents], ['deepfield/1.0 (archive browser)']);
+});
+
 // ---------- Brightness maths ----------
 
 let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }, gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
