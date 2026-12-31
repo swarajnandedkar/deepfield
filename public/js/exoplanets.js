@@ -7,7 +7,7 @@ const PRESETS = {
 };
 export async function show(root) {
   const out = h('div', { class: 'out' });
-  root.append(h('section', { class: 'page' }, h('h1', null, 'Exoplanets'), h('p', { class: 'lede' }, 'Every confirmed planet in the NASA Exoplanet Archive, from Kepler, TESS, Gaia and ground-based observatories.'), out));
+  root.append(h('section', { class: 'page' }, h('h1', null, 'Exoplanets'), h('p', { class: 'lede' }, 'Every confirmed planet in the NASA Exoplanet Archive, from Kepler, TESS, Gaia and ground-based observatories. ', h('a', { href: '#/planets' }, 'Search for one yourself'), '.'), out));
   let all, s = { q: '', preset: 'all', method: '', sort: 'dist', dir: 1, shown: 100 };
   async function start() {
     fill(out, loading('Fetching the planet table…'));
