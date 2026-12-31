@@ -44,7 +44,7 @@ export async function fetchEpoch(e, place, signal) {
 export async function listEpochs(place, { signal, onPart, sources = SOURCES } = {}) {
   const items = [], missing = [];
   await Promise.all(sources.map((source) => api('epochs', { source, ra: place.ra, dec: place.dec, fov: place.fov }, signal).then((d) => {
-    const seen = new Set(items.map((e) => e.id)), fresh = d.items.filter((e) => !seen.has(e.id)); items.push(...fresh); onPart?.(fresh, source);
+    const seen = new Set(items.map((e) => e.id)), fresh = d.items.filter((e) => !seen.has(e.id)); items.push(...fresh); if (d.partial) missing.push(`some of ${SOURCE_NAMES[source]}`); onPart?.(fresh, source);
   }, (e) => { if (e.name === 'AbortError') throw e; missing.push(SOURCE_NAMES[source] || source); onPart?.([], source); })));
   return { items, missing };
 }
