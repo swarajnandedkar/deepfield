@@ -27,7 +27,7 @@ export async function change(edit) {
 }
 /** Ask the worker something; null when there is no worker or it does not answer in time. */
 export async function tell(type, wait = 3000) {
-  const worker = possible() && (navigator.serviceWorker.controller || (await navigator.serviceWorker.getRegistration())?.active); if (!worker) return null;
+  const worker = possible() && (navigator.serviceWorker.controller || (await navigator.serviceWorker.getRegistration().catch(() => null))?.active); if (!worker) return null;   // some private windows refuse even to be asked
   return new Promise((ok) => { const c = new MessageChannel(), bell = setTimeout(ok, wait, null); c.port1.onmessage = (e) => { clearTimeout(bell); ok(e.data); }; worker.postMessage({ type }, [c.port2]); });
 }
 /** The "Work offline" switch: while it is on the worker answers from saved copies only and opens no connection. */

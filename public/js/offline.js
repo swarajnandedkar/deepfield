@@ -313,8 +313,8 @@ export async function show(root, params) {
     const kept = h('p', { class: 'dim' }, 'Stay on this page while maps are being saved. If you leave, what has arrived is kept and you can finish later.');
     fill(work, h('div', { class: 'offcard' }, h('h3', null, 'Saving'), line, bar, acts, h('ul', { class: 'offjobs' }, rows.map((x) => x.el)), kept)); draw();
     return { draw, soon() { if (!bell) bell = setTimeout(() => { bell = 0; if (run === r) draw(); }, 200); }, finish() {
-      clearTimeout(bell); r.held = null; draw(); const good = r.jobs.filter((j) => j.state === 'saved').length, bad = r.jobs.filter((j) => ['part', 'silent', 'stopped', 'full'].includes(j.state)), bytes = r.jobs.reduce((a, j) => a + (j.bytes || 0), 0);
-      line.textContent = `${n(good)} of ${n(r.jobs.length)} ${r.jobs.length === 1 ? 'map' : 'maps'} saved, ${megabytes(bytes)} in ${Math.max(1, Math.round((Date.now() - began) / 1000))} seconds.${r.full ? ' The browser ran out of room. Remove a saved map, then try the rest again.' : ''}`;
+      clearTimeout(bell); r.held = null; draw(); const took = Math.max(1, Math.round((Date.now() - began) / 1000)), good = r.jobs.filter((j) => j.state === 'saved').length, bad = r.jobs.filter((j) => ['part', 'silent', 'stopped', 'full'].includes(j.state)), bytes = r.jobs.reduce((a, j) => a + (j.bytes || 0), 0);
+      line.textContent = `${n(good)} of ${n(r.jobs.length)} ${r.jobs.length === 1 ? 'map' : 'maps'} saved, ${megabytes(bytes)} in ${took === 1 ? '1 second' : `${n(took)} seconds`}.${r.full ? ' The browser ran out of room. Remove a saved map, then try the rest again.' : ''}`;
       kept.remove(); bar.remove(); fill(acts, bad.length > 0 && h('button', { class: 'btn', onclick: () => start(bad.map(({ id, overview, area }) => ({ id, overview, area }))) }, bad.length === 1 ? 'Try the unfinished map again' : `Try the ${n(bad.length)} unfinished maps again`), h('button', { class: 'btn', onclick: () => fill(work) }, 'Close'));
     } };
   }
