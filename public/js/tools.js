@@ -1,6 +1,6 @@
 // Map tools: a second image layer, colour scaling, object labels, radio sources, grid, readout and ruler.
 import { h, fill, api, store, n } from './dom.js';
-import { STOPS, RADIO_STOPS, KINDS, KIND, layer } from './surveys.js';
+import { STOPS, RADIO_STOPS, KINDS, KIND, layer, measured } from './surveys.js';
 import { hms, dms, galactic, separation, positionAngle, angle } from './astro.js';
 import { INK } from './charts.js';
 import * as tags from './tags.js';
@@ -9,6 +9,12 @@ const MAPS = ['native', 'grayscale', 'magma', 'inferno', 'viridis', 'cubehelix',
 const STRETCH = [['linear', 'Linear'], ['sqrt', 'Square root'], ['asinh', 'Asinh'], ['log', 'Logarithmic'], ['pow2', 'Squared']];
 const LOOK = { gal: ['circle', INK.a], clu: ['square', INK.a], neb: ['square', INK.b], pn: ['circle', INK.b], snr: ['triangle', INK.b], psr: ['cross', INK.b], open: ['plus', INK.c], glob: ['circle', INK.c] };
 
+const labelled = async () => (await fetch('/data/objects.json')).json();
+/** Find a name in the bundled list of labelled objects, for when the name services cannot be reached. */
+export async function lookup(name) {
+  const tidy = (x) => String(x || '').toLowerCase().replace(/^messier\s*/, 'm').replace(/[\s’']/g, ''), want = tidy(name), o = want && (await labelled()).find((x) => tidy(x[0]) === want || String(x[6] || '').split(/[,;]/).some((y) => tidy(y) === want));
+  return o ? { name: o[0], ra: o[2], dec: o[3], type: KIND[o[1]] } : null;
+}
 /** Sorted finite pixel values from a simple 2-D FITS image. */
 export function fitsPixels(buf) {
   const head = {}, d = new DataView(buf); let o = 0, end = false;
@@ -19,8 +25,11 @@ export function fitsPixels(buf) {
   return out.sort((a, b) => a - b);
 }
 
-/** ctx: { A, al, say(text), blank(survey) }: blank is called when a map has no pixels in view */
-export function mount({ A, al, say, blank }) {
+/**
+ * ctx: { A, al, say(text), blank(survey), only() }: blank is called when a map has no pixels in view;
+ * only returns the maps that can be shown without a connection, or null when every map can.
+ */
+export function mount({ A, al, say, blank, only = () => null }) {
   const s = { over: '', opacity: 0.5, ...store.get('tools', {}), measure: false }, plain = { map: 'native', stretch: 'linear', bright: 0, contrast: 0, invert: false, auto: true, lo: null, hi: null }, raw = { ...plain, map: 'inferno', stretch: 'asinh' }, look = { base: { ...plain }, over: { ...plain } }, map = { base: null, over: null };
   s.kinds ||= { gal: true, neb: true, pn: true, snr: true, open: true, glob: true, psr: false, clu: false }; s.labels ??= true; s.mine ??= true; s.gmrt ??= false; s.grid ??= false;
   const keep = () => store.set('tools', { kinds: s.kinds, labels: s.labels, mine: s.mine, gmrt: s.gmrt, grid: s.grid });
@@ -30,7 +39,7 @@ export function mount({ A, al, say, blank }) {
   // ---------- Image layers ----------
   /** Read the pixels in view and set the scale from them: background to the brightest quarter percent, much like DS9. */
   async function autoscale(which) {
-    const m = map[which], k = look[which]; if (!m?.fits || !k.auto) return;
+    const m = map[which], k = look[which]; if (!measured(m) || !k.auto) return;
     const [ra, dec] = al.getRaDec(), fov = Math.min(150, al.getFov()[0]), at = `${m.id}|${ra.toFixed(2)}|${dec.toFixed(2)}|${fov.toPrecision(2)}`;
     if (k.at === at) return; k.at = at;
     try {
@@ -47,10 +56,10 @@ export function mount({ A, al, say, blank }) {
   }
   function paint(which) {
     const l = which === 'over' ? over : al.getBaseImageLayer?.(), k = look[which]; if (!l) return;
-    try { l.setColormap(k.map, { stretch: k.stretch, reversed: k.invert }); if (map[which]?.fits && k.lo !== null) l.setCuts(k.lo, k.hi); l.setBrightness?.(k.bright); l.setContrast?.(k.contrast); } catch (e) { console.warn('colour scaling', e); }
+    try { l.setColormap(k.map, { stretch: k.stretch, reversed: k.invert }); if (measured(map[which]) && k.lo !== null) l.setCuts(k.lo, k.hi); l.setBrightness?.(k.bright); l.setContrast?.(k.contrast); } catch (e) { console.warn('colour scaling', e); }
   }
   function setOver(id) {
-    s.over = id; over = null; map.over = [...RADIO_STOPS, ...STOPS].find((x) => x.id === id) || null; look.over = { ...(map.over?.fits ? raw : plain) };
+    s.over = id; over = null; map.over = [...(only() || []), ...RADIO_STOPS, ...STOPS].find((x) => x.id === id) || null; look.over = { ...(measured(map.over) ? raw : plain) };
     try { al.removeImageLayer('overlay'); } catch { /* none yet */ }
     if (id) { over = al.setOverlayImageLayer(layer(A, map.over), 'overlay') || al.getOverlayImageLayer('overlay'); over?.setOpacity(s.opacity); setTimeout(() => paint('over'), 200); autoscale('over'); }
     draw();
@@ -58,13 +67,13 @@ export function mount({ A, al, say, blank }) {
   const scale = (which) => { const k = look[which], set = (p, v) => { k[p] = v; paint(which); }, id = (x) => `l${which}${x}`;
     return h('div', { class: 'scale' }, h('label', null, 'Colours', h('select', { id: id('m'), onchange: (e) => set('map', e.target.value) }, MAPS.map((m) => h('option', { value: m, selected: m === k.map }, m === 'native' ? 'As published' : m[0].toUpperCase() + m.slice(1))))), h('label', null, 'Stretch', h('select', { id: id('s'), onchange: (e) => set('stretch', e.target.value) }, STRETCH.map(([v, t]) => h('option', { value: v, selected: v === k.stretch }, t)))),
       [['bright', 'Brightness'], ['contrast', 'Contrast']].map(([p, t]) => h('label', null, t, h('input', { type: 'range', id: id(p), min: '-1', max: '1', step: '0.05', value: String(k[p]), oninput: (e) => set(p, +e.target.value) }))), h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: id('i'), checked: k.invert, onchange: (e) => set('invert', e.target.checked) }), 'Invert'),
-      map[which]?.fits && [h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: id('a'), checked: k.auto, onchange: (e) => { k.auto = e.target.checked; k.at = null; if (k.auto) autoscale(which); } }), 'Scale to what is in view'),
+      measured(map[which]) && [h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: id('a'), checked: k.auto, onchange: (e) => { k.auto = e.target.checked; k.at = null; if (k.auto) autoscale(which); } }), 'Scale to what is in view'),
         ...[['lo', 'Black level'], ['hi', 'White level']].map(([p, t]) => h('label', null, t, h('input', { type: 'text', inputmode: 'decimal', id: id(p), value: k[p] === null ? '' : String(+k[p].toPrecision(4)), onchange: (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) { k[p] = v; k.auto = false; paint(which); draw(); } } })))]); };
   function draw() {
-    const opt = (x) => h('option', { value: x.id, selected: x.id === s.over }, `${x.name}${x.freq ? `, ${x.freq}` : ''}`);
+    const opt = (x) => h('option', { value: x.id, selected: x.id === s.over }, `${x.name}${x.freq ? `, ${x.freq}` : ''}`), held = only();
     fill(panel, h('div', { class: 'split' }, h('h3', null, 'Layers'), h('button', { class: 'link', onclick: () => toggle(false) }, 'Close')),
       h('h4', null, 'This map'), scale('base'),
-      h('h4', null, 'Map on top'), h('div', { class: 'scale' }, h('label', { class: 'grow' }, 'Survey', h('select', { id: 'lov', onchange: (e) => setOver(e.target.value) }, h('option', { value: '' }, 'None'), h('optgroup', { label: 'Radio' }, RADIO_STOPS.map(opt)), h('optgroup', { label: 'Other wavelengths' }, STOPS.filter((x) => x.band !== 'radio').map(opt)))), s.over && h('label', { class: 'grow' }, 'Opacity', h('input', { type: 'range', id: 'lop', min: '0', max: '1', step: '0.02', value: String(s.opacity), oninput: (e) => { s.opacity = +e.target.value; over?.setOpacity(s.opacity); } }))), s.over && scale('over'),
+      h('h4', null, 'Map on top'), h('div', { class: 'scale' }, h('label', { class: 'grow' }, 'Survey', h('select', { id: 'lov', onchange: (e) => setOver(e.target.value) }, h('option', { value: '' }, 'None'), held ? h('optgroup', { label: 'Saved in this browser' }, held.map(opt)) : [h('optgroup', { label: 'Radio' }, RADIO_STOPS.map(opt)), h('optgroup', { label: 'Other wavelengths' }, STOPS.filter((x) => x.band !== 'radio').map(opt))])), s.over && h('label', { class: 'grow' }, 'Opacity', h('input', { type: 'range', id: 'lop', min: '0', max: '1', step: '0.02', value: String(s.opacity), oninput: (e) => { s.opacity = +e.target.value; over?.setOpacity(s.opacity); } }))), s.over && scale('over'),
       h('h4', null, 'Object labels'), h('div', { class: 'checks' }, Object.entries(KINDS).map(([k, t]) => h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: `lk${k}`, checked: s.labels && s.kinds[k], onchange: (e) => { if (!s.labels) { s.labels = true; for (const x in s.kinds) s.kinds[x] = false; } s.kinds[k] = e.target.checked; keep(); label(); draw(); } }), t)),
         h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'lmine', checked: s.mine, onchange: (e) => { s.mine = e.target.checked; keep(); drawMine(); } }), 'My tags'), h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'lgmrt', checked: s.gmrt, onchange: (e) => { s.gmrt = e.target.checked; keep(); sources(); } }), 'GMRT radio sources'), h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'lgrid', checked: s.grid, onchange: (e) => { s.grid = e.target.checked; keep(); grid(); } }), 'Coordinate grid')));
   }
@@ -77,7 +86,7 @@ export function mount({ A, al, say, blank }) {
     for (const c of Object.values(cats)) c.removeAll();
     visible = [];
     if (!s.labels) return;
-    try { objects ||= await (await fetch('/data/objects.json')).json(); } catch { return; }
+    try { objects ||= await labelled(); } catch { return; }
     if (gone) return;
     const [ra, dec] = al.getRaDec(), fov = Math.min(180, al.getFov()[0]), c = { ra, dec }, lim = fov > 60 ? -2 : fov > 25 ? 3 : 99, seen = {}, got = [];
     // The list runs from most to least prominent, so the first ones in view are the ones worth naming.
@@ -128,5 +137,5 @@ export function mount({ A, al, say, blank }) {
   };
   const off = tags.onChange(drawMine);
   label(); drawMine(); if (s.grid) grid(); if (s.gmrt) sources(); show();
-  return { panel, readout, buttons, measuring: () => s.measure, point, hit, setExtra: (list) => { extra = list; }, based: (m) => { map.base = m; look.base = { ...(m.fits ? raw : plain) }; if (!panel.hidden) draw(); autoscale('base'); }, overlay: setOver, leave() { gone = true; clearTimeout(timer); off(); } };
+  return { panel, readout, buttons, moved, measuring: () => s.measure, point, hit, setExtra: (list) => { extra = list; }, based: (m) => { map.base = m; look.base = { ...(measured(m) ? raw : plain) }; if (!panel.hidden) draw(); autoscale('base'); }, overlay: setOver, leave() { gone = true; clearTimeout(timer); off(); } };
 }

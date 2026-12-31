@@ -1,8 +1,10 @@
 // The atlas: a live sky, a wavelength tuner, and every archive's holdings at the chosen position.
 import { h, fill, api, store, BANDS, swatch, n, day, expo, img, ext, failure, loading } from './dom.js';
-import { STOPS, PARTIAL, PLACES, RADIO_STOPS, RADIO_BANDS, RADIO_PLACES, layer } from './surveys.js';
+import { STOPS, PARTIAL, PLACES, RADIO_STOPS, RADIO_BANDS, RADIO_PLACES, layer, measured, useCopies } from './surveys.js';
 import { dossier } from './object.js';
-import { mount } from './tools.js';
+import { mount, lookup as labelled } from './tools.js';
+import { connection, heldAt, bestAt, covered, workOffline } from './offline-boot.js';
+import { separation } from './astro.js';
 import * as tags from './tags.js';
 
 const RADII = [[0.0167, '1′'], [0.05, '3′'], [0.1667, '10′'], [0.5, '30′'], [1, '1°']];
@@ -19,14 +21,14 @@ export async function show(root, params) {
   const infos = new Map();   // catalogue notes for objects opened from a label
   let tools = null, draft = null, paneCtl = null, results = null;
   const got = new Map();
+  let off = null;   // set while there is no connection: { why, maps, stops }, and only those saved maps can be shown
 
-  const stage = h('div', { id: 'atlas', class: 'atlas' }), what = h('div', { class: 'what' }), tuner = h('div', { class: 'tuner' }), panel = h('aside', { class: 'panel', 'aria-label': 'Observations' }), hint = h('div', { class: 'hint', role: 'status' });
+  const stage = h('div', { id: 'atlas', class: 'atlas' }), what = h('div', { class: 'what' }), tuner = h('div', { class: 'tuner' }), panel = h('aside', { class: 'panel', 'aria-label': 'Observations' }), hint = h('div', { class: 'hint', role: 'status' }), copy = h('div', { class: 'copy', role: 'status' });
   const q = h('input', { type: 'search', id: 'sq', placeholder: 'Object name or coordinates', 'aria-label': 'Go to an object', autocomplete: 'off' }), msg = h('p', { class: 'err', role: 'alert' });
   const goBtn = h('button', { class: 'btn' }, 'Go');
   const form = h('form', { class: 'go', onsubmit: (e) => { e.preventDefault(); find(q.value.trim()); } }, q, goBtn);
-  const places = h('div', { class: 'places' }), drawPlaces = () => fill(places, (st.radio ? RADIO_PLACES : PLACES).map((p) => h('button', { onclick: () => aim(p) }, p.name)));
-  drawPlaces();
-  root.append(h('div', { class: 'sky' }, h('div', { class: 'left' }, stage, h('div', { class: 'dock' }), h('div', { class: 'over' }, form, msg, places, what), hint, tuner), panel));
+  const places = h('div', { class: 'places' }), drawPlaces = () => fill(places, (savedPlaces() || (st.radio ? RADIO_PLACES : PLACES)).map((p) => h('button', { onclick: () => aim(p) }, p.name)));
+  root.append(h('div', { class: 'sky' }, h('div', { class: 'left' }, stage, h('div', { class: 'dock' }), h('div', { class: 'over' }, form, msg, places, what, copy), hint, tuner), panel));
 
   // ---------- Where ----------
   const link = (t, survey = st.survey) => `#/sky?${new URLSearchParams({ t: t.name, ra: +t.ra.toFixed(5), dec: +t.dec.toFixed(5), fov: +(t.fov || 0.5).toFixed(4), ...(t.type ? { k: t.type } : {}), ...(survey ? { s: survey.id } : {}) })}`;
@@ -35,8 +37,15 @@ export async function show(root, params) {
     if (!text) return;
     msg.textContent = ''; form.classList.add('busy'); goBtn.textContent = 'Finding…';
     const known = [...PLACES, ...RADIO_PLACES].find((p) => p.name.toLowerCase().replace('’', "'") === text.toLowerCase().replace('’', "'"));
-    try { const t = known || await api('resolve', { q: text }); aim({ ...t, name: known || t.type === 'Position' ? t.name : text, type: t.type && t.name.toLowerCase().replace(/ /g, '') !== text.toLowerCase().replace(/ /g, '') && !known && t.type !== 'Position' ? `${t.name}, ${t.type.toLowerCase()}` : t.type, fov: t.fov || (t.size ? Math.min(8, Math.max(0.05, t.size * 3)) : 0.4) }); q.blur(); } catch (e) { msg.textContent = `${e.message}.`.replace(/\.\.$/, '.'); }
+    try { const t = known || (off ? await findSaved(text) : await api('resolve', { q: text })); aim({ ...t, name: known || t.type === 'Position' ? t.name : text, type: t.type && t.name.toLowerCase().replace(/ /g, '') !== text.toLowerCase().replace(/ /g, '') && !known && t.type !== 'Position' ? `${t.name}, ${t.type.toLowerCase()}` : t.type, fov: t.fov || (t.size ? Math.min(8, Math.max(0.05, t.size * 3)) : 0.4) }); q.blur(); } catch (e) { msg.textContent = `${e.message}.`.replace(/\.\.$/, '.'); }
     form.classList.remove('busy'); goBtn.textContent = 'Go';
+  }
+  /** Without a connection: coordinates, saved places and the bundled list of objects. */
+  async function findSaved(text) {
+    const c = text.match(/^(\d{1,3}(?:\.\d+)?)°?[\s,]+([+-]?\d{1,2}(?:\.\d+)?)°?$/), mine = savedPlaces()?.find((p) => p.name.toLowerCase() === text.toLowerCase());
+    if (c && +c[1] < 360 && Math.abs(+c[2]) <= 90) return { name: `${+c[1]}, ${+c[2]}`, ra: +c[1], dec: +c[2], type: 'Position' };
+    const o = mine || await labelled(text).catch(() => null); if (o) return o;
+    try { return await api('resolve', { q: text }); } catch { throw new Error(`“${text}” is not in the list of objects that comes with Deepfield, and the name services cannot be reached without a connection`); }
   }
   function apply(p) {
     const ra = Number(p.get('ra')), dec = Number(p.get('dec')), good = p.has('ra') && p.has('dec') && ra >= 0 && ra < 360 && Math.abs(dec) <= 90;
@@ -44,12 +53,13 @@ export async function show(root, params) {
     const t = good ? { name: p.get('t') || `${ra}, ${dec}`, ra, dec, fov: Math.min(60, Math.max(0.01, Number(p.get('fov')) || 0.5)), type: p.get('k') } : st.target || PLACES[0];
     const s = p.get('s');
     const moved = !st.target || st.target.ra !== t.ra || st.target.dec !== t.dec;
-    st.target = t; q.value = '';
-    if (s && RADIO_STOPS.some((x) => x.id === s) !== STOPS.some((x) => x.id === s)) setRadio(RADIO_STOPS.some((x) => x.id === s), false);
+    st.target = t; q.value = ''; store.set('spot', { name: t.name, ra: t.ra, dec: t.dec, fov: t.fov });
+    if (!off && s && RADIO_STOPS.some((x) => x.id === s) !== STOPS.some((x) => x.id === s)) setRadio(RADIO_STOPS.some((x) => x.id === s), false);
     if (s && s !== st.survey.id) tune(lookup(s) || registry?.find((x) => x.id === s) || { id: s, name: s.split('/').slice(2).join(' '), agency: s.split('/')[0], range: '', custom: true }, false);
     else patchy();
     title(t);
-    if (al) { al.gotoRaDec(t.ra, t.dec); al.setFoV(t.fov); mark(); }
+    if (al) { al.gotoRaDec(t.ra, t.dec); al.setFoV(t.fov); mark(); tools?.moved(); }   // the viewer reports only moves made by hand
+    note();
     if (by && archives.some((a) => a.id === by)) { st.mode = 'by'; st.by = by; return recent(true); }
     if (moved) { st.fresh = false; chosen = null; }
     if (p.has('plot')) plotted();
@@ -61,14 +71,16 @@ export async function show(root, params) {
 
   // ---------- Wavelength ----------
   function tune(s, push = true) {
-    st.survey = s; store.set('survey', s.id);
+    if (off && !off.maps[s.id]) return missing(s);
+    st.survey = s; if (!off) store.set('survey', s.id);
     if (al) { al.setBaseImageLayer(layer(A, s)); tools?.based(s); }
     drawTuner();
-    patchy(); health(s);
+    patchy(); health(s); note();
     if (push && st.target) history.replaceState(null, '', link({ ...st.target, fov: al ? al.getFov()[0] : st.target.fov }));
   }
   // Tile servers go down for maintenance; say so instead of showing an empty sky.
   async function health(s) {
+    if (off) return;
     try {
       const d = await api('mapstatus', { id: s.id }); if (d.ok || gone || st.survey.id !== s.id) return;
       const dec = st.target?.dec ?? 0, other = st.radio ? RADIO_STOPS.find((x) => x.name === (dec <= 45 ? 'RACS mid' : 'NVSS')) : STOPS.find((x) => x.name === 'DSS');
@@ -83,6 +95,7 @@ export async function show(root, params) {
   }
   // Some telescopes have mapped only part of the sky; say so and offer something that works.
   function patchy() {
+    if (off) return fill(hint);
     const at = PLACES.find((p) => p.name === PARTIAL[st.survey.id]), t = st.target, d = st.survey.dec;
     if (t && d && (t.dec < d[0] || t.dec > d[1])) {
       const other = ['RACS mid', 'NVSS', 'TGSS'].map((x) => RADIO_STOPS.find((y) => y.name === x)).find((x) => t.dec >= x.dec[0] && t.dec <= x.dec[1]);
@@ -92,18 +105,74 @@ export async function show(root, params) {
     fill(hint, at && t && !there ? [h('span', null, `${st.survey.name} has mapped only small patches of sky. `), h('button', { onclick: () => aim(at) }, `See it at ${at.name}`)] : null);
   }
   function drawTuner() {
-    const cur = st.survey, stops = st.radio ? RADIO_STOPS : STOPS, idx = stops.findIndex((s) => s.id === cur.id), home = st.radio ? 'NVSS' : 'DSS';
-    const step = (d) => { const k = Math.min(stops.length - 1, Math.max(0, (idx < 0 ? stops.findIndex((s) => s.name === home) : idx) + d)); tune(stops[k]); tuner.querySelector('[aria-checked=true]')?.focus(); };
+    const cur = st.survey, stops = off ? off.stops : st.radio ? RADIO_STOPS : STOPS, idx = stops.findIndex((s) => s.id === cur.id), home = st.radio ? 'NVSS' : 'DSS', wide = off || st.radio;
+    const step = (d) => { if (!stops.length) return; const k = Math.min(stops.length - 1, Math.max(0, (idx < 0 ? stops.findIndex((s) => s.name === home) : idx) + d)); tune(stops[k]); tuner.querySelector('[aria-checked=true]')?.focus(); };
     const was = tuner.querySelector('.spec')?.scrollLeft || 0;
     fill(tuner, h('div', { class: 'now' }, h('b', null, cur.name), h('span', null, [cur.agency, cur.range].filter(Boolean).join(', ')),
-      h('div', { class: 'swap', role: 'group', 'aria-label': 'Tuner range' }, [[false, 'Full spectrum'], [true, 'Radio']].map(([v, t]) => h('button', { 'aria-pressed': String(st.radio === v), onclick: () => st.radio !== v && setRadio(v) }, t))),
-      h('div', { class: 'acts' }, tools && [tools.buttons.layers, tools.buttons.labels, tools.buttons.measure], h('button', { onclick: browse }, 'All sky maps'))),
-      h('div', { class: st.radio ? 'spec radio' : 'spec', role: 'radiogroup', 'aria-label': st.radio ? 'Radio frequency' : 'Wavelength', onkeydown: (e) => { const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]; if (d) { e.preventDefault(); step(d); } } },
-        Object.entries(st.radio ? RADIO_BANDS : BANDS).map(([b, [name, c]]) => { const list = stops.filter((s) => s.band === b); return h('div', { class: `seg ${b}`, style: { '--c': c, '--n': list.length } }, h('div', { class: 'stops' }, list.map((s) => h('button', { role: 'radio', 'aria-checked': String(s.id === cur.id), tabindex: s.id === cur.id || (idx < 0 && s.name === home) ? '0' : '-1', title: `${s.name}, ${s.agency}, ${s.range}`, onclick: () => tune(s) }, s.name, st.radio && h('small', null, s.freq)))), h('span', { class: 'strip' }), h('span', { class: 'nm' }, b === 'gamma' ? 'Gamma' : name)); })));
+      !off && h('div', { class: 'swap', role: 'group', 'aria-label': 'Tuner range' }, [[false, 'Full spectrum'], [true, 'Radio']].map(([v, t]) => h('button', { 'aria-pressed': String(st.radio === v), onclick: () => st.radio !== v && setRadio(v) }, t))),
+      h('div', { class: 'acts' }, tools && [tools.buttons.layers, tools.buttons.labels, tools.buttons.measure], off ? h('button', { onclick: () => { location.hash = '#/offline'; } }, 'Saved maps') : [h('button', { onclick: browse }, 'All sky maps'), h('button', { onclick: saveHere }, 'Save offline')])),
+      h('div', { class: wide ? 'spec radio' : 'spec', role: 'radiogroup', 'aria-label': off ? 'Saved maps' : st.radio ? 'Radio frequency' : 'Wavelength', onkeydown: (e) => { const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]; if (d) { e.preventDefault(); step(d); } } },
+        Object.entries(!off && st.radio ? RADIO_BANDS : BANDS).map(([b, [name, c]]) => { const list = stops.filter((s) => s.band === b); return (list.length > 0 || !off) && h('div', { class: `seg ${b}`, style: { '--c': c, '--n': list.length } }, h('div', { class: 'stops' }, list.map((s) => h('button', { role: 'radio', 'aria-checked': String(s.id === cur.id), tabindex: s.id === cur.id || (idx < 0 && s.name === home) ? '0' : '-1', title: `${s.name}, ${s.agency}, ${s.range}`, onclick: () => tune(s) }, s.name, wide && h('small', null, off ? s.range : s.freq)))), h('span', { class: 'strip' }), h('span', { class: 'nm' }, b === 'gamma' ? 'Gamma' : name)); })));
     const on = tuner.querySelector('[aria-checked=true]'), sc = tuner.querySelector('.spec');
     sc.scrollLeft = was;
     if (on && (on.offsetLeft < sc.scrollLeft || on.offsetLeft + on.offsetWidth > sc.scrollLeft + sc.clientWidth)) sc.scrollLeft = on.offsetLeft - sc.clientWidth / 2;
   }
+  /** Take what is on screen to the Offline page, ready to be saved. */
+  function saveHere() {
+    const [ra, dec] = al ? al.getRaDec() : [st.target.ra, st.target.dec], fov = al ? al.getFov()[0] : st.target.fov, near = separation(st.target, { ra, dec }) < fov / 4;
+    const p = near ? st.target : { name: `${ra.toFixed(3)}, ${dec >= 0 ? '+' : ''}${dec.toFixed(3)}`, ra, dec };
+    location.hash = `#/offline?${new URLSearchParams({ t: p.name, ra: +p.ra.toFixed(5), dec: +p.dec.toFixed(5), w: +Math.min(10, fov).toFixed(3), s: st.survey.id })}`;
+  }
+
+  // ---------- Without a connection ----------
+  /** Places saved in full detail, to jump to; null when there are none, or when there is a connection. */
+  const savedPlaces = () => { const all = off ? Object.values(off.maps).flatMap((x) => x.areas).filter((a) => a.radius < 180) : []; return all.length ? [...new Map(all.map((a) => [a.name, { name: a.name, ra: a.ra, dec: a.dec, fov: a.radius * 2, type: 'Saved place' }])).values()] : null; };
+  /** From here on only saved copies are shown. want: the map that was asked for. */
+  async function disconnect(now, want, t) {
+    const spectrum = Object.keys(BANDS), asked = lookup(want), kind = asked && ({ metre: 'radio', decimetre: 'radio', centimetre: 'radio', millimetre: 'submm' }[asked.band] || asked.band);
+    const id = now.maps[want] ? want : (await bestAt(now.maps, t.ra, t.dec, kind))?.id; if (gone) return;
+    off = { why: now.why, maps: now.maps, stops: Object.entries(now.maps).map(([id, x]) => ({ id, name: x.name, agency: x.agency, range: x.range, band: x.kind })).sort((a, b) => spectrum.indexOf(a.band) - spectrum.indexOf(b.band)) };
+    useCopies(true);
+    st.survey = off.stops.find((x) => x.id === id) || { id: '', name: 'No saved maps', agency: '', range: '' };
+    drawPlaces(); drawTuner();
+  }
+  const missing = (s) => say(`${s.name} is not saved in this browser, so it cannot be shown without a connection.${st.survey.id ? ` Showing ${st.survey.name} instead.` : ''}`);
+  let told = '', noting = 0;
+  /** Say that this is a saved copy, and how much of it is saved at the place on screen. */
+  async function note() {
+    if (!off) return; const mine = ++noting;
+    const x = off.maps[st.survey.id], lead = off.why === 'switch' ? '“Work offline” is on. ' : 'No connection. ', [ra, dec] = al ? al.getRaDec() : [st.target?.ra ?? 0, st.target?.dec ?? 0], fov = al ? al.getFov()[0] : 1;
+    // A map can be saved and still have nothing here, because its telescope never looked. Its own coverage file says so.
+    const bare = Boolean(x) && await covered(st.survey.id, ra, dec, Math.min(90, fov / 2)) === false; if (gone || !off || mine !== noting) return;
+    const nearest = () => x.areas.filter((a) => a.radius < 180 && a.depth >= 0).sort((a, b) => separation(a, { ra, dec }) - separation(b, { ra, dec }))[0] || null;
+    let text, go = null;
+    if (!x) text = `${lead}No sky maps are saved in this browser, so the sky stays dark. Labels and your tags still work.`;
+    else if (bare) { text = `${lead}${x.name} is saved, but it does not cover this part of the sky, so there is nothing to show here.`; go = nearest(); }
+    else {
+      // The viewer asks for finer tiles as you zoom in; past what is saved it silently enlarges the coarse ones, so say so.
+      const got = heldAt(x, ra, dec), need = Math.min(x.order, Math.ceil(Math.log2((58.63 * stage.clientWidth) / (512 * fov)))), short = got.level === null || need > got.depth, edge = got.level === 'area' && fov / 2 > got.area.radius && need > (x.overview?.depth ?? -1), whole = x.overview?.depth >= 0;
+      text = `${lead}This is your saved copy of ${x.name}, from ${day(got.area?.at || x.overview?.at || x.areas[0]?.at)}.${!short ? (edge ? (whole ? ' Around the saved place you see the overview.' : ' Around the saved place nothing is saved.') : '') : got.level === 'area' ? ' You have zoomed in past the detail that was saved.' : got.level === 'overview' ? (whole ? ' Only the overview is saved here.' : ' Only part of the overview is saved.') : ' This part of the sky is not saved.'}`;
+      if (short && got.level !== 'area') go = nearest();
+    }
+    if (told === text + go?.name) return; told = text + go?.name;   // screen readers should hear it once, not at every move
+    fill(copy, h('span', null, text), go && h('button', { onclick: () => aim({ name: go.name, ra: go.ra, dec: go.dec, fov: go.radius * 2, type: 'Saved place' }) }, `Go to ${go.name}`),
+      off.why === 'switch' ? h('button', { onclick: async () => { await workOffline(false); location.reload(); } }, 'Go back online') : !x && h('a', { href: '#/offline' }, 'How to save maps'));
+  }
+  let settle = 0;
+  const moved = () => { if (off) { clearTimeout(settle); settle = setTimeout(() => { if (!gone) note(); }, 250); } };
+  /** The connection went while the page was open. */
+  async function useSaved() {
+    const now = await connection(); if (gone || !now.offline) return fill(copy);
+    await disconnect(now, st.survey.id, st.target || PLACES[0]); if (gone) return; fill(hint);
+    if (al && st.survey.id) { al.setBaseImageLayer(layer(A, st.survey)); tools?.based(st.survey); }
+    note(); if (st.mode === 'here' || st.mode === 'by') draw();
+  }
+  const dropped = () => { if (!off) fill(copy, h('span', null, 'The connection has gone. What is on screen stays, but nothing new will load. '), h('button', { onclick: useSaved }, 'Show saved maps')); };
+  const returned = () => { if (off?.why === 'switch') return; told = ''; if (off) fill(copy, h('span', null, 'The connection is back. '), h('button', { onclick: () => location.reload() }, 'Load every map again')); else fill(copy); };
+  addEventListener('offline', dropped); addEventListener('online', returned);
+  // Keep messages clear of the tuner and the readout above it: the tuner's height depends on the maps listed and on the width of the page.
+  const fit = new ResizeObserver(() => { hint.style.bottom = `${tuner.offsetHeight + 36}px`; }); fit.observe(tuner);
+
   async function browse() {
     const box = document.getElementById('box'), out = h('div', { class: 'maps' }), f = { q: '', band: '', agency: '' };
     fill(box, h('div', { class: 'sheet' }, h('div', { class: 'split' }, h('h2', null, 'All sky maps'), h('button', { class: 'btn', onclick: () => box.close() }, 'Close')), out)); box.showModal();
@@ -205,6 +274,7 @@ export async function show(root, params) {
 
   function draw() {
     if (gone || st.mode === 'object' || st.mode === 'tags') return;
+    if (off && !archives.length) return fill(panel, modes(), h('p', { class: 'note' }, 'Without a connection the archives cannot be searched.'));
     const here = st.mode === 'here', every = [...got.values()].flatMap((g) => g.rows), waiting = [...got.values()].filter((g) => g.wait).length, failed = [...got].filter(([, g]) => g.error);
     const pass = (r, skip) => (skip === 'agency' || !st.agency || r.agency === st.agency) && (skip === 'band' || !st.band || r.band === st.band) && (!st.text || `${r.target} ${r.mission} ${r.instrument} ${r.filter} ${r.id}`.toLowerCase().includes(st.text));
     const rows = every.filter((r) => pass(r)), bands = Object.keys(BANDS).filter((b) => every.some((r) => r.band === b));
@@ -218,7 +288,7 @@ export async function show(root, params) {
     h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'sa', checked: st.all, onchange: (e) => { st.all = e.target.checked; draw(); } }), 'Outline all on the sky'),
     st.agency === 'ISRO' || (!here && st.by === 'astrosat') ? h('label', { class: 'chk' }, h('input', { type: 'checkbox', id: 'sm', checked: !!moc, onchange: (e) => coverage(e.target.checked) }), 'Show every AstroSat field') : null);
     const g = got.get(st.by), a = archives.find((x) => x.id === st.by), capped = here && [...got].filter(([id, x]) => x.capped && (!st.agency || archives.find((y) => y.id === id).agency === st.agency)).map(([id]) => archives.find((y) => y.id === id).name);
-    const status = here ? h('p', { class: 'dim', role: 'status' }, waiting ? `${n(rows.length)} so far, ${waiting} ${waiting === 1 ? 'archive' : 'archives'} still answering` : ((k) => `${n(rows.length)} ${rows.length === 1 ? 'record' : 'records'} from ${k} ${k === 1 ? 'archive' : 'archives'}`)(new Set(rows.map((r) => r.archive)).size))
+    const status = off && !rows.length && !waiting ? null : here ? h('p', { class: 'dim', role: 'status' }, waiting ? `${n(rows.length)} so far, ${waiting} ${waiting === 1 ? 'archive' : 'archives'} still answering` : ((k) => `${n(rows.length)} ${rows.length === 1 ? 'record' : 'records'} from ${k} ${k === 1 ? 'archive' : 'archives'}${off && off.why !== 'archives' ? ', saved earlier' : ''}`)(new Set(rows.map((r) => r.archive)).size))
       : h('p', { class: 'dim', role: 'status' }, g?.wait ? 'Asking the archive…' : st.by === 'astrosat' ? `${n(rows.length)} sky fields imaged by AstroSat, richest first` : `${n(rows.length)} ${g?.dated ? 'recent observations' : 'observations'}, via ${a?.via}`);
     const list = h('div', { class: 'list' }, rows.slice(0, shown).map(item), rows.length > shown && h('button', { class: 'btn wide', onclick: () => { shown += 100; draw(); } }, 'Show more'),
       !here && g && !g.wait && !g.end && !g.error && rows.length > 0 && h('button', { class: 'btn wide', onclick: () => recent(false) }, 'Load more'),
@@ -226,7 +296,8 @@ export async function show(root, params) {
       !rows.length && waiting > 0 && loading(here ? 'Asking 19 archives…' : 'Asking the archive…'),
       st.agency === 'ISRO' && here && !waiting && !rows.length && h('button', { class: 'btn wide', onclick: () => { st.mode = 'by'; st.by = 'astrosat'; st.agency = ''; recent(true); } }, 'See where AstroSat has looked'),
       !waiting && capped?.length > 0 && rows.length <= shown && h('p', { class: 'dim pad' }, `Only the first results are shown for ${capped.join(', ')}. Narrow the radius to see the rest.`),
-      failed.map(([id, x]) => h('p', { class: 'dim pad' }, `${archives.find((y) => y.id === id)?.name}: ${x.error}. `, h('button', { class: 'link', onclick: () => (here ? retry(id) : recent(!g.rows.length)) }, 'Try again'))));
+      off && failed.length > 0 && !waiting && h('p', { class: 'dim pad' }, rows.length ? `${n(failed.length)} of ${n(got.size)} archives could not be asked, because there is no connection.` : 'Without a connection the archives cannot be searched.'),
+      !off && failed.map(([id, x]) => h('p', { class: 'dim pad' }, `${archives.find((y) => y.id === id)?.name}: ${x.error}. `, h('button', { class: 'link', onclick: () => (here ? retry(id) : recent(!g.rows.length)) }, 'Try again'))));
     fill(panel, modes(), agencyRow, tools, status, list);
     list.scrollTop = scroll;
     if (keep) { const el = panel.querySelector(`#${CSS.escape(keep)}`); if (el) { el.focus({ preventScroll: true }); if (caret !== null && caret !== undefined && el.setSelectionRange && el.type === 'search') el.setSelectionRange(caret, caret); } }
@@ -257,16 +328,24 @@ export async function show(root, params) {
   }
 
   // ---------- Start ----------
-  drawTuner();
+  drawPlaces(); drawTuner();
+  const now = connection();
   const [list] = await Promise.all([api('archives').catch(() => []), (async () => {
     try {
       A = (await import('/vendor/aladin/aladin.js')).default; await A.init;
+      // Starting the viewer takes about as long as finding out whether there is a connection. If that is slow, carry on and correct it later.
+      const net = await Promise.race([now, new Promise((ok) => { setTimeout(ok, 1200, null); })]);
       if (gone) return;
-      al = A.aladin('#atlas', { survey: params.get('s') || st.survey.id, fov: 2.6, target: '10.6847 41.2688', cooFrame: 'ICRSd', showReticle: false, showLayersControl: false, showGotoControl: false, showFrame: false, showFullscreenControl: false, showCooLocation: false, showFov: false, showProjectionControl: false, showZoomControl: false, showStatusBar: false, showContextMenu: false, showSettingsControl: false, showShareControl: false, showSimbadPointerControl: false, showColorPickerControl: false, backgroundColor: '#000' });
+      const ra = Number(params.get('ra')), dec = Number(params.get('dec'));
+      if (net?.offline) { await disconnect(net, params.get('s') || st.survey.id, params.has('ra') && Number.isFinite(ra) && Number.isFinite(dec) ? { ra, dec } : PLACES[0]); if (gone) return; }
+      else { useCopies(false); if (!net) now.then((x) => { if (!gone && x.offline) useSaved(); }); }
+      al = A.aladin('#atlas', { survey: off ? layer(A, st.survey) : params.get('s') || st.survey.id, log: false, fov: 2.6, target: '10.6847 41.2688', cooFrame: 'ICRSd', showReticle: false, showLayersControl: false, showGotoControl: false, showFrame: false, showFullscreenControl: false, showCooLocation: false, showFov: false, showProjectionControl: false, showZoomControl: false, showStatusBar: false, showContextMenu: false, showSettingsControl: false, showShareControl: false, showSimbadPointerControl: false, showColorPickerControl: false, backgroundColor: '#000' });
       outlines = A.graphicOverlay({ color: '#ff5a47', lineWidth: 2 }); spot = A.graphicOverlay({ color: '#f3eee3', lineWidth: 1 }); al.addOverlay(spot); al.addOverlay(outlines);
-      tools = mount({ A, al, say, blank: (m) => { if (hint.textContent || st.survey.id !== m.id) return; const dec = al.getRaDec()[1], other = ['RACS mid', 'NVSS', 'TGSS'].map((x) => RADIO_STOPS.find((y) => y.name === x)).find((x) => x.id !== m.id && dec >= x.dec[0] && dec <= x.dec[1]); fill(hint, h('span', null, `${m.name} has not mapped this part of the sky. `), other && h('button', { onclick: () => tune(other) }, `Use ${other.name}, ${other.freq}`)); } });
+      tools = mount({ A, al, say, only: () => off?.stops || null, blank: (m) => { if (hint.textContent || st.survey.id !== m.id) return; const dec = al.getRaDec()[1], other = ['RACS mid', 'NVSS', 'TGSS'].map((x) => RADIO_STOPS.find((y) => y.name === x)).find((x) => x.id !== m.id && dec >= x.dec[0] && dec <= x.dec[1]); fill(hint, h('span', null, `${m.name} has not mapped this part of the sky. `), other && h('button', { onclick: () => tune(other) }, `Use ${other.name}, ${other.freq}`)); } });
       stage.parentNode.querySelector('.dock').append(tools.panel, tools.readout); drawTuner();
-      if (st.survey.fits) { al.setBaseImageLayer(layer(A, st.survey)); } tools.based(st.survey);
+      // When the address names another map than the last one used, apply() switches to it in a moment; loading the old one first would be wasted.
+      if (off || !params.get('s') || params.get('s') === st.survey.id) { if (measured(st.survey) || st.survey.as) al.setBaseImageLayer(layer(A, st.survey)); if (st.survey.id) tools.based(st.survey); }
+      al.on('positionChanged', moved); al.on('zoomChanged', moved); note();
       al.on('click', async (o) => {
         if (!o || o.isDragging || !Number.isFinite(o.ra)) return;
         if (tools.measuring()) return tools.point(o);
@@ -275,11 +354,11 @@ export async function show(root, params) {
         fill(hint, h('span', null, 'Looking up this spot…'));
         const here = { name: `${o.ra.toFixed(4)}, ${o.dec >= 0 ? '+' : ''}${o.dec.toFixed(4)}`, ra: o.ra, dec: o.dec, type: 'Position', fov: al.getFov()[0] };
         const btn = (t, x) => h('button', { onclick: () => { fill(hint); if (st.mode !== 'here') st.mode = 'object'; aim(x); } }, t), pin = () => h('button', { onclick: () => { fill(hint); tag(here); } }, 'Tag this spot');
-        try { const f = await api('identify', { ra: o.ra.toFixed(5), dec: o.dec.toFixed(5), r: r.toFixed(5) }); fill(hint, f.length ? [h('span', null, 'Near this spot: '), f.slice(0, 3).map((x) => btn(x.name, { ...x, fov: here.fov }))] : h('span', null, 'No catalogued object here. '), btn('Open this position', here), pin()); } catch { fill(hint, h('span', null, 'The object catalogues did not answer. '), btn('Open this position', here), pin()); }
+        try { const f = await api('identify', { ra: o.ra.toFixed(5), dec: o.dec.toFixed(5), r: r.toFixed(5) }); fill(hint, f.length ? [h('span', null, 'Near this spot: '), f.slice(0, 3).map((x) => btn(x.name, { ...x, fov: here.fov }))] : h('span', null, 'No catalogued object here. '), btn('Open this position', here), pin()); } catch { fill(hint, h('span', null, off ? 'Without a connection the object catalogues cannot be asked. ' : 'The object catalogues did not answer. '), btn('Open this position', here), pin()); }
       });
     } catch (e) { console.error(e); fill(stage, h('p', { class: 'note' }, 'The sky viewer needs WebGL 2, which this browser has turned off. Archive search still works.')); }
   })()]);
   archives = list;
-  if (!gone) { if (!archives.length) fill(panel, failure('The list of archives did not load.', () => location.reload())); else apply(params); }
-  return { update: apply, leave() { gone = true; ctl?.abort(); paneCtl?.abort(); tools?.leave(); fill(stage); } };
+  if (!gone) { if (!archives.length && !off) fill(panel, failure('The list of archives did not load.', () => location.reload())); else apply(params); }
+  return { update: apply, leave() { gone = true; clearTimeout(settle); fit.disconnect(); removeEventListener('offline', dropped); removeEventListener('online', returned); ctl?.abort(); paneCtl?.abort(); tools?.leave(); fill(stage); } };
 }

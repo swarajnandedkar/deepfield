@@ -25,7 +25,8 @@ http.createServer(async (req, res) => {
     if (!file.startsWith(root + path.sep)) { res.writeHead(403); return res.end(); }
     const body = await readFile(file).catch(() => null);
     if (!body) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not found'); }
-    res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' });
+    // Browsers must always ask for the service worker again, or they could keep an old one for a day.
+    res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream', ...(rel === 'sw.js' ? { 'cache-control': 'no-cache' } : {}) });
     res.end(body);
   } catch (e) {
     console.error(e);
