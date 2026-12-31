@@ -13,6 +13,9 @@ const FILES = [
   '/js/gallery.js', '/js/healpix.js', '/js/hunt.js', '/js/known.js', '/js/main.js', '/js/missions.js', '/js/movers.js', '/js/object.js', '/js/offline-boot.js',
   '/js/offline.js', '/js/orbits.js', '/js/planets.js', '/js/planner.js', '/js/query.js', '/js/sky.js', '/js/sources.js', '/js/surveys.js', '/js/tags.js',
   '/js/timeline.js', '/js/tools.js', '/js/viewer.js', '/js/watch.js', '/js/wcs.js',
+  '/js/check.js', '/js/stamps.js', '/js/variability.js', '/js/watch-worker.js',
+  '/js/stack/cube.js', '/js/stack/stack.js', '/js/stack/worker.js',
+  '/js/transit/bls.js', '/js/transit/centroid.js', '/js/transit/fitstable.js', '/js/transit/hunt.js', '/js/transit/lightcurve.js', '/js/transit/report.js', '/js/transit/worker.js',
   '/vendor/aladin/aladin.js', '/data/objects.json',
 ];
 // Small answers that never change much and that the Sky and Offline pages need to start.
@@ -129,11 +132,13 @@ async function answer(e, url) {
   const now = live(r); if (now) away = null;
   // On someone's own computer the server answers without the internet, but it cannot reach the archives behind it.
   if (r.status >= 500 && navigator.onLine === false) return (await last()) || r;
-  if (r.ok && lasting(r)) e.waitUntil(keep(key, r.clone()));
+  if (r.ok && lasting(r) && !BULK.test(url.pathname)) e.waitUntil(keep(key, r.clone()));
   tell(now ? null : new Date(written(r)).toISOString(), false); return r;
 }
 /** Live answers (health checks, which antenna is talking to which craft) say so in cache-control. An old one would mislead, so it is not kept. */
 const lasting = (r) => { const c = r.headers.get('cache-control') || '', age = c.match(/max-age=(\d+)/); return !/no-store/.test(c) && (!age || +age[1] >= 60); };
+// Light curves are two megabytes each and a hunt reads dozens. They would push out everything else and are of no use without the search's other answers.
+const BULK = /^\/api\/tessfile$/;
 let kept = 0;
 async function keep(key, r) {
   const body = await r.blob(); if (body.size > BIG) return;
@@ -179,6 +184,7 @@ async function local(url) {
 self.addEventListener('fetch', (e) => {
   const req = e.request; if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (url.hostname === 'stpubdata.s3.amazonaws.com') return;   // image patches of up to a gigabyte for the moving-object hunt: straight to the network
   if (url.origin === self.location.origin) {
     if (url.pathname.startsWith('/api/')) return e.respondWith(answer(e, url));
     if (url.pathname.startsWith('/_maps/')) return e.respondWith(local(url));

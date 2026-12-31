@@ -2,7 +2,7 @@
 // The top half is the engine, which main.js starts once and which works on whatever page is showing; the bottom half is the page.
 import { h, fill, api, store, n, day, ext } from './dom.js';
 import { subnav } from './hunt.js';
-import { listEpochs, listYear } from './epochs.js';
+import { listEpochs, listYear, SOURCE_NAMES } from './epochs.js';
 import { check, verdict, timeOf } from './known.js';
 import { newestAgainstUsual } from './variability.js';
 import { comparePlaceAway, apart, WIDEST } from './watch-worker.js';
@@ -127,6 +127,8 @@ const attempt = async (lines, k, fn) => { try { return await fn(); } catch (e) {
  * compare: the image comparison (a worker in the browser). parts: which of alerts, images, star and observations to do.
  * Returns { finds, lines, marks, until }: lines are one-sentence reports, those with bad: true for what could not be checked; marks is what to remember for next time.
  */
+// The Timeline's sources that still take pictures. The others are closed collections, so asking them for news is only waiting.
+const STILL = ['ztf', 'hubble', 'vlass', 'skymapper'];
 export async function checkPlace(place, { since, until, clock: at0 = Date.now(), signal, step = () => {}, compare = comparePlaceAway, parts = ['alerts', 'images', 'star', 'observations'] } = {}) {
   const now = until || new Date(at0).toISOString(), clock = Date.parse(now), marks = { ...place.marks }, first = !since && !place.last, back = new Date(clock - 30 * DAY).toISOString(), kept = (k) => (past(marks[k], clock) === null ? null : marks[k]), from = (k) => since || kept(k) || back, lines = [], finds = [], today = now.slice(0, 10), at = { ra: place.ra, dec: place.dec }, r = place.width * 30, base = { place: place.id, name: place.name, found: new Date().toISOString() };
   const link = (x, w, extra = {}) => `#/timeline?${new URLSearchParams({ t: place.name, ra: x.ra, dec: x.dec, w, ...extra })}`;
@@ -152,7 +154,7 @@ export async function checkPlace(place, { since, until, clock: at0 = Date.now(),
   });
 
   if (parts.includes('images')) await attempt(lines, 'images', async () => {
-    step('Looking for new images'); const a = since || kept('images'), spot = { ...at, fov: 0.1 }, list = await listEpochs(spot, { signal }), dated = inWindow(list.items, null, today), newest = {}; for (const e of dated) if (!(newest[e.telescope]?.date > e.date)) newest[e.telescope] = e;
+    step('Looking for new images'); const a = since || kept('images'), spot = { ...at, fov: 0.1 }, list = await listEpochs(spot, { sources: STILL, signal }), dated = inWindow(list.items, null, today), newest = {}; for (const e of dated) if (!(newest[e.telescope]?.date > e.date)) newest[e.telescope] = e;
     // The newest image that was really compared is remembered apart from the newest one seen, so that a comparison that failed is made up for later.
     // A place that was made wider has not been compared in full, so it starts again.
     const c = since || (marks.comparedWidth >= Math.min(WIDEST, place.width) ? kept('compared') : null), early = [a, c].filter(Boolean).sort()[0];
@@ -161,7 +163,9 @@ export async function checkPlace(place, { since, until, clock: at0 = Date.now(),
     const nights = (await Promise.all(years.map((y) => listYear(spot, 'ztf', y, signal)))).flat(), all = [...new Map([...dated, ...nights].map((e) => [e.id, e])).values()], fresh = a ? inWindow(all, a.slice(0, 10), today) : [], ztf = inWindow(nights, c?.slice(0, 10), today), top = inWindow(nights, null, today).reduce((m, e) => (e.date > m ? e.date : m), '');
     if (list.missing.length) lines.push({ k: 'images', bad: true, text: `No answer from ${list.missing.join(', ')}, so new images there were not looked for.` });
     if (fresh.length) { const by = [...new Set(fresh.map((e) => e.telescope))]; const f = { ...base, id: `images:${place.id}`, kind: 'images', news: true, count: fresh.length, by: by.map((t) => `the ${t}`).join(' and '), newest: fresh.reduce((m, e) => (e.date > m ? e.date : m), ''), ...at, since: a, title: 'New images', href: link(place, Math.max(6, Math.min(20, place.width)), { y: +fresh.at(-1).date.slice(0, 4) }) }; finds.push({ ...f, text: newsText(f) }); }
-    lines.push({ k: 'images', text: a ? `${fresh.length ? plural(fresh.length, 'new image') : 'No new image'} since ${day(a)}.${!fresh.length && top ? ` The newest public one is from ${day(top)}; the survey releases them some weeks after they are taken.` : ''}` : top ? `The newest public image is from ${day(top)}. Later ones will be reported as they are released.` : 'No nightly survey that Deepfield reads covers this place.' });
+    // Without an answer from the nightly survey there is nothing to say about what it did or did not take.
+    const mute = list.missing.includes(SOURCE_NAMES.ztf) && !fresh.length && !top;
+    if (!mute) lines.push({ k: 'images', text: a ? `${fresh.length ? plural(fresh.length, 'new image') : 'No new image'} since ${day(a)}.${!fresh.length && top ? ` The newest public one is from ${day(top)}; the survey releases them some weeks after they are taken.` : ''}` : top ? `The newest public image is from ${day(top)}. Later ones will be reported as they are released.` : 'No nightly survey that Deepfield reads covers this place.' });
     if (top) marks.images = top > (a || '') ? top : a;
     const pair = choosePair(ztf, dated.filter((e) => e.id.startsWith('ztf:')), c?.slice(0, 10)); if (!pair) return top && (fresh.length || !a) && lines.push({ k: 'compare', text: 'There is no older image in the same colour to compare the newest one with.' });
     let missed = true; const got = await attempt(lines, 'compare', async () => { const g = await compare({ place: at, width: place.width, fresh: pair.fresh.slice(0, 12), older: pair.older.slice(0, 5) }, { signal, step }); missed = false; return g; }); if (missed) return null;

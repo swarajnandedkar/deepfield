@@ -1,4 +1,5 @@
 // The object dossier: what professionals pull from SIMBAD, NED, a cutout server and arXiv, on one page.
+import { watchButton } from './watch.js';
 import { h, fill, api, n, day, ext, failure, loading, BANDS } from './dom.js';
 import { hms, dms, galactic, cosmology, powerLaw, angle } from './astro.js';
 import { plot, table, INK } from './charts.js';
@@ -38,7 +39,7 @@ export function dossier(host, t, ctx) {
   const dl = h('dl', { class: 'facts' }), row = (k, v) => v && dl.append(h('dt', null, k), h('dd', null, v));
   row('Right ascension', hms(t.ra, 2)); row('Declination', dms(t.dec, 1)); row('Degrees', `${t.ra.toFixed(6)}, ${t.dec >= 0 ? '+' : ''}${t.dec.toFixed(6)}`); row('Galactic', `l ${l.toFixed(4)}°, b ${b >= 0 ? '+' : ''}${b.toFixed(4)}°`);
   if (t.info) row('Catalogue', t.info);
-  const about = section('Position and distance', dl, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => ctx.tag(t) }, 'Tag'), h('a', { class: 'btn', href: `#/planner?${new URLSearchParams({ t: t.name, ra: t.ra, dec: t.dec })}` }, 'Plan observing'), h('a', { class: 'btn', href: `#/timeline?${new URLSearchParams({ t: t.name, ra: t.ra, dec: t.dec, w: 10 })}` }, 'Then and now'),
+  const about = section('Position and distance', dl, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => ctx.tag(t) }, 'Tag'), h('a', { class: 'btn', href: `#/check?${new URLSearchParams({ ra: t.ra, dec: t.dec, name: t.name })}` }, 'Check this spot'), watchButton({ name: t.name, ra: t.ra, dec: t.dec }), h('a', { class: 'btn', href: `#/planner?${new URLSearchParams({ t: t.name, ra: t.ra, dec: t.dec })}` }, 'Plan observing'), h('a', { class: 'btn', href: `#/timeline?${new URLSearchParams({ t: t.name, ra: t.ra, dec: t.dec, w: 10 })}` }, 'Then and now'),
     // A planet can only be searched for around a star, so this is offered for stars and for things of no known kind.
     (!t.type || /star|binary|dwarf|planet|position|variable/i.test(t.type)) && !/cluster|galaxy|nebula/i.test(t.type || '') && h('a', { class: 'btn', href: `#/planets?${new URLSearchParams({ q: t.name, ra: t.ra, dec: t.dec })}` }, 'Search for planets')),
     h('p', { class: 'links' }, 'Look up in ', [['SIMBAD', named ? `https://simbad.idia.ac.za/simbad/sim-id?Ident=${q}` : `https://simbad.idia.ac.za/simbad/sim-coo?Coord=${q}&Radius=1&Radius.unit=arcmin`], ['NED', named ? `https://ned.ipac.caltech.edu/byname?objname=${q}` : `https://ned.ipac.caltech.edu/conesearch?search_type=Near%20Position%20Search&coordinates=${encodeURIComponent(`${t.ra}d ${t.dec}d`)}&radius=1`], ['VizieR', `https://vizier.idia.ac.za/viz-bin/VizieR?-c=${encodeURIComponent(`${t.ra} ${t.dec}`)}&-c.rm=1`], ['ADS', named ? `https://ui.adsabs.harvard.edu/search/q=${encodeURIComponent(`object:"${t.name}"`)}&sort=date%20desc` : null], ['ESASky', `https://sky.esa.int/?target=${encodeURIComponent(`${t.ra} ${t.dec}`)}&fov=0.3`]].filter(([, u]) => u).map(([k, u], i) => [i ? ', ' : '', ext(u, k)])));
