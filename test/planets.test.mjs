@@ -40,7 +40,8 @@ test('the trend follows the star and not the transit once the transit is exclude
 test('finds a planted transit and measures it', async () => {
   const lc = prepare([file]), res = await search(lc, { most: 2, sdeStop: 7 }), s = res.signals[0];
   assert.ok(Math.abs(s.period / P - 1) < 2e-3, `period ${s.period}`); assert.ok(Math.abs(s.depth / DEPTH - 1) < 0.2, `depth ${s.depth}`); assert.ok(Math.abs(s.duration / DUR - 1) < 0.25, `duration ${s.duration * 24} h`);
-  const phase = ((s.epoch - T0) / P) % 1; assert.ok(Math.min(Math.abs(phase), 1 - Math.abs(phase)) * P < 0.02, 'mid-transit time'); assert.ok(s.sde > 8 && s.snr > 8 && s.transits >= 7); assert.ok(s.oddEven.sigma < 3); assert.equal(s.flags.filter((f) => f.bad).length, 0);
+  const phase = ((s.epoch - T0) / P) % 1; assert.ok(Math.min(Math.abs(phase), 1 - Math.abs(phase)) * P < 0.02, 'mid-transit time'); assert.ok(s.sde > 8 && s.snr > 8 && s.transits >= 7); assert.ok(s.oddEven.sigma < 4);   // the level at which the app objects; this first pass runs high because the trend still bends into the dips
+  assert.equal(s.flags.filter((f) => f.bad).length, 0);
   assert.ok(res.signals.length === 1 || res.signals[1].sde < 8, 'nothing convincing after the planet is cut out');
 });
 test('an eclipsing binary with unequal eclipses is flagged at half its period', async () => {
@@ -57,7 +58,7 @@ test('period grids and harmonics', () => {
 
 test('the whole hunt: a planted planet passes the checks, pure noise finds nothing', async () => {
   const star = { rho: 1, radius: 1, tmag: 9, teff: 5772 }, r = await hunt([file], { star }), x = r.signals[0];
-  assert.equal(x.grade, 'signal', JSON.stringify(x.flags)); assert.ok(Math.abs(x.period / P - 1) < 2e-3);
+  assert.equal(x.grade, 'signal', JSON.stringify(x.flags)); assert.ok(x.oddEven.sigma < 3, `odd-even ${x.oddEven.sigma}`); assert.ok(Math.abs(x.period / P - 1) < 2e-3);
   assert.ok(Math.abs(x.radius - 109.2 * Math.sqrt(DEPTH)) < 0.4, `radius ${x.radius}`);   // 3.1 Earths
   assert.equal(checks(x, star).filter((c) => c.ok === false).length, 0);
   assert.match(headline(x), /repeats every 3\.21\d+ days/); assert.match(headline(x), /not the same as being one/); assert.doesNotMatch(headline(x), /you (have )?found a planet/i);
