@@ -147,7 +147,7 @@ export async function show(root, params) {
       // The viewer asks for finer tiles as you zoom in; past what is saved it silently enlarges the coarse ones, so say so.
       const got = heldAt(x, ra, dec), need = Math.min(x.order, Math.ceil(Math.log2((58.63 * stage.clientWidth) / (512 * fov)))), short = got.level === null || need > got.depth, edge = got.level === 'area' && fov / 2 > got.area.radius && need > (x.overview?.depth ?? -1),
         // On maps with tiles smaller than 512 pixels the viewer does not enlarge the coarse tiles that far.
-        seen = x.overview && !(x.width < 512 && x.min < 3 && need > Math.max(2, x.overview.depth));
+        seen = x.overview && !(x.width < 512 && need > Math.max(2, x.overview.depth));
       text = `${lead}This is your saved copy of ${x.name}, from ${day(got.area?.at || x.overview?.at || x.areas[0]?.at)}.${!short ? (edge ? (seen ? ' Around the saved place you see the overview.' : ' Around the saved place nothing is saved.') : '') : got.level === 'area' ? ' You have zoomed in past the detail that was saved.' : got.level === 'overview' ? ` Only the overview is saved here.${seen ? '' : ' Zoom out to see it.'}` : ' This part of the sky is not saved.'}`;
       if (short && got.level !== 'area') go = x.areas.filter((a) => a.radius < 180 && a.depth >= 0).sort((a, b) => separation(a, { ra, dec }) - separation(b, { ra, dec }))[0] || null;
     }

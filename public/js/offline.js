@@ -98,7 +98,7 @@ export async function saveMap(id, want, ctl) {
     if (want.overview && !x.overview) x.overview = { depth: -1, want: low, at: new Date().toISOString(), partial: true, bytes: 0 };
     if (area) { x.areas = x.areas.filter((a) => !same(a, area)); x.areas.push(area); }
   });
-  let done = 0, fetched = 0, failed = 0, stored = 0, total = 1 + (want.overview ? 1 + 4 * (4 ** (low + 1) - 1) : 0) + (area ? Array.from({ length: top - d.min + 1 }, (_, i) => tileCount(area.radius, d.min + i)).reduce((a, b) => (a + b > MOST.files ? a : a + b), 0) : 0), full = false, dead = false;
+  let done = 0, fetched = 0, failed = 0, stored = 0, total = 1 + (want.overview ? 1 + 4 * (4 ** (low + 1) - 4 ** Math.min(d.min, low + 1)) : 0) + (area ? Array.from({ length: top - d.min + 1 }, (_, i) => tileCount(area.radius, d.min + i)).reduce((a, b) => (a + b > MOST.files ? a : a + b), 0) : 0), full = false, dead = false;
   const spare = d.bases.filter((b) => b !== d.base)[0] || d.base;
   /** Fetch and store one file unless it is held. Returns its size, 0 if the archive has no such file, or null if it could not be had. */
   async function file(f) {
@@ -123,8 +123,9 @@ export async function saveMap(id, want, ctl) {
   try {
     await put('properties', d.props, 'text/plain'); await put('record.json', d.record, 'application/json'); await file('Moc.fits');
     if (want.overview) {
-      const missed = failed; wideBytes += await file(`Norder3/Allsky.${d.ext}`) || 0;
+      const missed = failed, preview = file(`Norder3/Allsky.${d.ext}`); preview.catch(() => { /* reported below, when it is waited for */ });   // several megabytes, so do not hold up the rest
       for (let o = d.min; o <= low; o++) wideBytes += (await layerOf(o, tilesFor(0, 0, WHOLE, o))).bytes;
+      wideBytes += await preview || 0;
       wideDone = failed === missed && !full;
     }
     if (area) {
@@ -235,9 +236,9 @@ export async function show(root, params) {
   }
   const q = h('input', { type: 'search', id: 'offq', placeholder: 'Object name or coordinates', autocomplete: 'off' }), err = h('p', { class: 'err', role: 'alert' });
   async function find(e) {
-    e.preventDefault(); const text = q.value.trim(); if (!text) return; err.textContent = '';
+    e.preventDefault(); const text = q.value.trim(); if (!text || st.finding) return; err.textContent = ''; st.finding = true; drawForm();
     const mine = [...PLACES, ...RADIO_PLACES].find((p) => p.name.toLowerCase().replace('’', "'") === text.toLowerCase().replace('’', "'"));
-    try { const p = mine || await api('resolve', { q: text }); if (gone) return; q.value = ''; choose({ name: mine || p.type === 'Position' ? p.name : text, ra: p.ra, dec: p.dec }); } catch (x) { if (!gone) err.textContent = `${x.message}.`.replace(/\.\.$/, '.'); }
+    try { const p = mine || await api('resolve', { q: text }); if (gone) return; q.value = ''; st.finding = false; choose({ name: mine || p.type === 'Position' ? p.name : text, ra: p.ra, dec: p.dec }); } catch (x) { if (gone) return; st.finding = false; drawForm(); err.textContent = `${x.message}.`.replace(/\.\.$/, '.'); }
   }
   const spot = () => { const s = store.get('spot'); return s && Number.isFinite(s.ra) && Number.isFinite(s.dec) ? s : null; };
   function row(t) {
@@ -257,7 +258,7 @@ export async function show(root, params) {
     const s = spot(), keep = document.activeElement?.id, p = st.place, all = maps.filter((t) => usable(t) && !tooBig(t)), rest = maps.filter((t) => t.mean.length && !(entry(t.id)?.overview && !entry(t.id).overview.partial)), over = rest.map((t) => cost(t, true)), sum = over.reduce((a, x) => a + x.bytes, 0);
     const places = [['Places', PLACES], ['Radio sources', RADIO_PLACES]].map(([label, items], g) => h('optgroup', { label }, items.map((x, i) => h('option', { value: `${g}-${i}` }, x.name))));
     fill(form,
-      h('form', { class: 'find', onsubmit: find }, h('label', { class: 'grow2' }, 'Place', q), h('button', { class: 'btn' }, 'Find'),
+      h('form', { class: 'find', onsubmit: find }, h('label', { class: 'grow2' }, 'Place', q), h('button', { class: 'btn', disabled: Boolean(st.finding) }, st.finding ? 'Finding…' : 'Find'),
         h('label', null, 'Or pick one', h('select', { id: 'offp', onchange: (e) => { const [g, i] = e.target.value.split('-').map(Number); const x = [PLACES, RADIO_PLACES][g]?.[i]; if (x) choose(x); } }, h('option', { value: '' }, 'Places in Deepfield'), places)),
         s && h('button', { class: 'btn', type: 'button', id: 'offsky', onclick: () => choose(s) }, 'Use the Sky page’s position')),
       err,
