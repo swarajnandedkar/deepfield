@@ -13,17 +13,20 @@
 /* Play all */
 .lab{display:grid;gap:12px;max-width:640px;grid-template-columns:minmax(0,1fr)}.lab .note{padding:12px 0}
 .pick{border:1px solid var(--line);border-radius:6px;margin:0;padding:6px 12px 12px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;min-inline-size:0}.pick legend{padding:0 6px;font-size:14px;color:var(--dim)}
-.pick label{display:grid;gap:2px;font-size:14px;color:var(--dim);flex:1 1 140px}.pick select,.pick input{width:100%;min-height:44px;color:var(--ink);font-size:16px}.pick .btn{min-height:44px}
+.pick label{display:grid;gap:2px;font-size:14px;color:var(--dim);flex:1 1 140px}.pick select,.pick input{width:100%;min-height:44px;color:var(--ink);font-size:16px}.pick .btn{min-height:44px}.pick .warn{flex:1 1 100%;margin:0}.pick .warn:empty{display:none}.tlbar{scroll-margin-top:76px}
 .tabs.wrap{flex-wrap:wrap;overflow:visible}.tabs.small.wrap button{min-height:40px}
 .skips{display:grid;gap:6px}.skips:empty{display:none}.warn{color:#f0c9a0;font-size:15px}.warn .link{color:var(--ink);min-height:40px;margin-left:4px}
 .leftout summary{cursor:pointer;font-size:15px;color:#f0c9a0;min-height:28px}.leftout p{margin-top:4px;font-size:14px}
 .player{outline-offset:6px}.when{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 14px}.when b{font-size:clamp(26px,6vw,36px);font-weight:600;font-stretch:108%;line-height:1.15;font-variant-numeric:tabular-nums}.when span{color:#d6cfc0}.when small{margin-left:auto;font-variant-numeric:tabular-nums}
 .aim{cursor:crosshair;touch-action:manipulation}.player input[type=range]{min-height:40px}
 .bars{display:flex;align-items:stretch;gap:1px;height:44px;margin-top:-2px}
-.bars button{flex:1 1 0;display:flex;align-items:flex-end;background:#ffffff0a;border-radius:2px;padding:0}.bars button:hover{background:#ffffff1f}
+.bars button{flex:1 1 0;display:flex;align-items:flex-end;background:#ffffff0a;border-radius:2px;padding:0}.bars button:hover{background-color:#ffffff1f}
 .bars i{display:block;width:100%;height:max(3px,calc(var(--h,0)*100%));background:#6f685c;border-radius:1px 1px 0 0}
-.bars .hit i{background:var(--hot)}.bars .wait i{background:none;border-top:2px dotted #6f685c;height:3px}.bars .ref i{height:9px;background:none;border:1.5px solid var(--dim)}
-.bars .cur{background:#ffffff2e;box-shadow:inset 0 -3px var(--ink)}.bars button:focus-visible{outline-offset:1px;z-index:1}
+.bars .hit i{background:var(--hot)}.bars .wait i{background:none;border-top:2px dotted #6f685c;height:3px}
+/* A frame that shows only part of the field: stripes, so that a short bar there is not read as "nothing changed". */
+.bars .part{background-image:repeating-linear-gradient(135deg,#ffffff3d 0 1.5px,#0000 1.5px 6px)}.bars .part i{background-image:repeating-linear-gradient(135deg,#0009 0 1.5px,#0000 1.5px 6px)}
+.bars .ref i{height:9px;background:none;border:1.5px solid var(--dim)}
+.bars .cur{background-color:#ffffff2e;box-shadow:inset 0 -3px var(--ink)}.bars button:focus-visible{outline-offset:1px;z-index:1}
 .ctl{align-items:center;gap:8px}.ctl #tpp{min-width:84px;background:var(--ink);color:#000;font-weight:600}.ctl #tpp:hover{background:#fff}.spd{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--dim);margin-left:auto}.spd select{min-height:40px;color:var(--ink);font-size:16px}
 .hintk{font-size:14px}.player .legend small{flex-basis:100%}
 /* Marks on a frame: the measuring spot is a green cross, comparison stars are squares, so that neither depends on colour alone. */
@@ -34,4 +37,6 @@
 .curve .row{align-items:center;gap:8px 16px}.curve .chk{min-height:40px;font-size:15px}.curve .plotbox{cursor:pointer}.curve .key{font-size:13.5px}
 /* Beside a tall picture the list of changes stays in view while the page scrolls. */
 @media(min-width:901px){.found{position:sticky;top:68px;max-height:calc(100dvh - 80px);overflow-y:auto}}
-@media(max-width:560px){.when small{margin-left:0;flex-basis:100%}.spd{margin-left:0}.bars{gap:0}}
+@media(max-width:560px){.when small{margin-left:0;flex-basis:100%}.spd{margin-left:0}}
+/* Fingers need room. */
+@media(max-width:560px),(pointer:coarse){.found .link,.compare .tabs.small button,.gain input{min-height:40px}.curve .data summary{padding-block:10px}}

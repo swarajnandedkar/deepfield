@@ -88,27 +88,70 @@ export function difference(a, b, N, zero = 0) {
 export const soften = (z, N, from, to) => (to > from * 1.15 && to > 1.2 ? blur(z, N, Math.min(6, Math.sqrt(to * to - from * from) / 2.355)) : z);
 
 /**
+ * Lay an image on the common grid again so that its sources sit on those of a reference image. ref, seen: sources() of the reference and of the
+ * image as first laid; place: [ra, dec, fov, N]; lay: resample from wcs.js. Returns what normalise() gives, plus the shift that was
+ * removed and the sources in their corrected places, or null when too few sources agree.
+ */
+export function lineUp(ref, seen, img, place, lay) {
+  const o = offset(ref, seen), again = o && normalise(lay(img, ...place, [-o.dx, -o.dy]));
+  return again ? { ...again, shift: o, src: seen.map((q) => ({ ...q, x: q.x - o.dx, y: q.y - o.dy })) } : null;
+}
+/** The share of the field, 0 to 1, that shows in both of two grids. Nothing can be said about change in the rest. */
+export function overlap(a, b) { let k = 0; for (let i = 0; i < a.length; i++) if (a[i] === a[i] && b[i] === b[i]) k++; return k / a.length; }
+
+/**
  * The whole comparison. a, b: { img, res, linear } with res the sharpness in arcseconds; place: { ra, dec, fov, N }; lay: resample from wcs.js.
  * Returns both images on one grid, lined up and equally sharp for the comparison, plus the candidates.
  */
 export function study(a, b, { ra, dec, fov, N }, lay) {
   const scale = (fov * 3600) / N, wa = Math.max(1, a.res / scale), wb = Math.max(1, b.res / scale), A = normalise(lay(a.img, ra, dec, fov, N)); let B = normalise(lay(b.img, ra, dec, fov, N));
   if (!A || !B) return { A, B, empty: !A ? 'a' : 'b' };
-  const o = offset(sources(A.z, N), sources(B.z, N)); if (o) B = normalise(lay(b.img, ra, dec, fov, N, [-o.dx, -o.dy])) || B;
-  return { A, B, shift: o && { arcsec: Math.hypot(o.dx, o.dy) * scale, from: o.n }, ...pairUp(A.z, B.z, N, { wa, wb, linear: a.linear && b.linear, merged: a.merged || b.merged }) };
+  const { shift, src, ...laid } = lineUp(sources(A.z, N), sources(B.z, N), b.img, [ra, dec, fov, N], lay) || {}; if (shift) B = laid;
+  return { A, B, shift: shift ? { arcsec: Math.hypot(shift.dx, shift.dy) * scale, from: shift.n } : null, ...pairUp(A.z, B.z, N, { wa, wb, linear: a.linear && b.linear, merged: a.merged || b.merged }) };
 }
 /**
  * The comparison itself, for two grids that are already lined up (a the earlier). wa, wb: their sharpness in grid pixels.
- * Both are brought to the same sharpness, searched for changes, put on one brightness scale and subtracted.
+ * Both are brought to the same sharpness, searched for changes, put on one brightness scale and subtracted. seen is the share of the field both cover.
  */
 export function pairUp(a, b, N, { wa = 1, wb = 1, linear, merged = false } = {}) {
   const x = normalise(soften(a, N, wa, wb))?.z || a, y = normalise(soften(b, N, wb, wa))?.z || b,
     // Surveys stacked from many nights carry stacking flaws, so only flag what is unmistakable in them.
     result = compare(x, y, N, { linear, strong: merged ? 40 : 12 });
-  return { linear, ...result, diff: difference(x, y, N, result.zero) };
+  return { linear, seen: overlap(a, b), ...result, diff: difference(x, y, N, result.zero) };
 }
 /** How strong the strongest candidate in a list is: its signal-to-noise ratio, or 0 for an empty list. */
 export const strongest = (items) => items.reduce((m, i) => Math.max(m, i.snr || 0), 0);
+
+// ---------- A run of frames ----------
+
+/** Which frame of a run frame i is compared with: the one before it when view is 'prev', otherwise the first. -1 for the first frame, which has nothing before it. */
+export const referenceFor = (view, i) => (i < 1 ? -1 : view === 'prev' ? i - 1 : 0);
+/**
+ * What changed in frame i of a run that is already lined up. frames: [{ z, w, src, to, f }] with z the grid in sigmas, w its sharpness in grid
+ * pixels, src its sources, to(x, y) the way from the grid to the frame's own pixels, and f what fetchEpoch() returned.
+ * Returns what pairUp() does plus hits, the number of cosmic-ray marks set aside; { picture: true, items: [] } when either is a processed
+ * picture; null for the first frame.
+ */
+export function changeIn(frames, i, view) {
+  const a = frames[referenceFor(view, i)], b = frames[i]; if (!a || !b) return null;
+  // Processed pictures hide faint light and burn out bright stars, so nothing is judged automatically from them.
+  if (a.f.picture || b.f.picture) return { picture: true, items: [] };
+  const r = pairUp(a.z, b.z, Math.sqrt(b.z.length), { wa: a.w, wb: b.w, linear: a.f.linear && b.f.linear, merged: a.f.merged || b.f.merged });
+  // A cosmic ray striking the detector leaves a mark sharper than any star. Something that appears or vanishes and is that sharp is set aside, and counted.
+  const hit = (it) => {
+    const f = it.kind === 'new' ? b : it.kind === 'gone' ? a : null; if (!f || !f.f.linear || f.f.merged) return false;
+    const im = f.f.img; f.psf ??= starWidth(im.data, im.w, f.src.filter((q) => q.snr > 30).slice(0, 40).map((q) => f.to(q.x, q.y)), im.h, Number(im.header?.SATURATE) || 0);
+    return tooSharp(widthAt(im.data, im.w, ...f.to(it.x, it.y), im.h), f.psf);
+  };
+  const items = r.items.filter((it) => !hit(it)); return { ...r, items, hits: r.items.length - items.length };
+}
+/** The next frame after i, stepping by step (1 or -1), in which something may have changed; -1 when there is none. results: changeIn() for each frame. */
+export function nextChange(results, i, step) { for (let k = i + step; k >= 0 && k < results.length; k += step) if (results[k]?.items.length) return k; return -1; }
+/** Whether anything that moved between two frames passed within reach pixels of a spot. Light there comes and goes although no star changes. */
+export const crossed = (results, spot, reach) => results.some((r) => r?.items.some(({ from: p, x, y }) => {
+  if (!p) return false; const dx = x - p.x, dy = y - p.y, t = Math.max(0, Math.min(1, ((spot.x - p.x) * dx + (spot.y - p.y) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(spot.x - p.x - t * dx, spot.y - p.y - t * dy) < reach;
+}));
 
 // ---------- Brightness over time ----------
 
@@ -177,9 +220,10 @@ const MAG = 2.5 / Math.LN10;   // one magnitude of error per unit of fractional 
  *
  * Each frame's scale (haze, exposure, seeing) is found from comparison stars that are measurable in every frame: the median over
  * stars of each one's brightness against its own typical brightness. Stars that vary more than their noise explains are left out.
- * Returns { points, stars, calibrated, used, few }. points[i]: { flux, err, snr, mag, magErr, limit, sat, gap, n } for frame i, where
+ * Returns { points, stars, calibrated, used, judged, few }. points[i]: { flux, err, snr, mag, magErr, limit, sat, gap, n } for frame i, where
  * limit marks a frame in which the spot is not detected (mag is then the faintest it could have been and still been seen),
  * sat a burnt-out measurement (the true brightness is higher), gap a frame that could not be measured at all.
+ * judged says whether the comparison stars could be checked against each other: that takes at least four of them and three frames.
  * Magnitudes are real ones when any frame has zp, otherwise relative to the typical comparison star (0 = as bright as it).
  */
 export function lightCurve(frames, N, spot, { radius = 3.5, detect = 3, maxStars = 40, floor = 0.01, memo = null } = {}) {
@@ -187,7 +231,7 @@ export function lightCurve(frames, N, spot, { radius = 3.5, detect = 3, maxStars
   // memo: a Map the caller keeps between calls on the same frames, so that choosing another spot does not measure every star again.
   const measure = (f, p) => { if (!memo) return look(f, p); const k = `${frames.indexOf(f)}:${p.x.toFixed(2)},${p.y.toFixed(2)}`; if (!memo.has(k)) memo.set(k, look(f, p)); return memo.get(k); };
   const sky = frames.map((f) => (f.sky !== undefined ? f.sky : skyNoise(f.z, f.W || N, f.r || radius, f.H || f.W || N))), live = frames.map((_, i) => i).filter((i) => sky[i]);
-  const none = () => ({ points: frames.map(() => ({ gap: true, n: 0 })), stars: [], calibrated: false, used: 0, few: true });
+  const none = () => ({ points: frames.map(() => ({ gap: true, n: 0 })), stars: [], calibrated: false, used: 0, judged: false, few: true });
   if (!live.length) return none();
   // Candidates come from the frame that shows the most stars; the rest of the work decides which of them can be trusted.
   let cat = []; for (const i of live) { const s = frames[i].src || (frames[i].to ? [] : sources(frames[i].z, N)); if (s.length > cat.length) cat = s; }
@@ -219,5 +263,5 @@ export function lightCurve(frames, N, spot, { radius = 3.5, detect = 3, maxStars
     const err = sky[i].flux * Math.max(1, a.sd / sky[i].sd), snr = a.flux / err, found = snr >= detect, flux = (found ? a.flux : detect * err) / c[i];
     return { flux, err: err / c[i], snr, limit: !found, sat: found && burnt(f, a), mag: zero - 2.5 * Math.log10(flux), magErr: found ? Math.hypot(MAG / snr, sys, zpErr) : 0, n: u.length };
   });
-  return { points, stars: stars.map((s) => ({ x: s.x, y: s.y, used: s.used, scatter: s.scatter, mag: zero - 2.5 * Math.log10(s.m) })), calibrated, used: stars.filter((s) => s.used).length, few: false };
+  return { points, stars: stars.map((s) => ({ x: s.x, y: s.y, used: s.used, scatter: s.scatter, mag: zero - 2.5 * Math.log10(s.m) })), calibrated, used: stars.filter((s) => s.used).length, judged: stars.length > 3 && live.length > 2, few: false };
 }
