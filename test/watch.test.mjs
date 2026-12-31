@@ -31,6 +31,8 @@ test('the comparison takes the colour with the newest night and an older image f
   assert.equal(c.family, 'blue'); assert.deepEqual(c.fresh.map((e) => e.date), ['2023-05-29', '2023-05-25']); assert.deepEqual(c.older.map((e) => e.date), ['2023-04-22', '2022-05-16']);
   assert.equal(choosePair([img('x', '2023-05-03')], [img('y', '2023-04-28')]), null);   // three weeks apart at least
   assert.equal(choosePair([img('a', '2026-05-10', 'red', 4.4), img('b', '2026-05-06', 'red', 2)], [img('o', '2025-05-10')]).fresh[0].date, '2026-05-06');   // a sharper night of the same week goes first
+  // After a long gap between checks, the older image comes from before the last check. One from in between might show the new thing already.
+  assert.equal(choosePair([img('n', '2026-06-01')], [img('mid', '2026-04-20'), img('was', '2026-02-10')], '2026-03-01').older[0].date, '2026-02-10'); assert.equal(choosePair([img('n', '2026-06-01')], [img('mid', '2026-04-20'), img('was', '2026-02-10')]).older[0].date, '2026-04-20');
   assert.equal(choosePair([], yearly), null); assert.equal(inWindow([img('a', '2023-05-01'), img('b', '2023-06-01'), { id: 'merged', date: null }], '2023-05-01', '2023-06-01').length, 1);
 });
 test('camera hits and changes that a second night does not show are set aside', () => {
@@ -95,6 +97,7 @@ test('a known asteroid is set aside, a quiet field finds nothing, and what fails
   const [place] = tidyPlaces([{ name: 'quiet', ra: 150.1, dec: 2.2, width: 12 }]), opt = { parts: ['alerts', 'images', 'known'], since: '2023-05-01T00:00:00Z', until: '2023-06-01T00:00:00Z' }, once = { ...found, items: [{ ...found.items[0], nights: 1 }] };
   globalThis.fetch = standIn([], { newalerts: () => ({ items: [] }), known: () => ({ objects: [], stars: [], variables: [], alerts: [], galaxies: [], gone: [], transients: [], services: [] }), bodies: () => ({ movers: [{ name: '(5) Astraea', type: 'main-belt asteroid', sep: 0.4, mag: 11, motion: 30, source: 'IMCCE SkyBoT' }], nearby: [], services: [], notes: [], hasTime: true }) });
   const a = await checkPlace(place, { ...opt, compare: async () => once }); assert.equal(counted(a.finds), 0); assert.ok(a.lines.some((l) => /Set aside: 1 known asteroid passing by/.test(l.text)));
+  const steady = await checkPlace(place, { ...opt, compare: async () => found }); assert.equal(counted(steady.finds), 1); assert.match(steady.finds.find((f) => f.kind === 'change').known.text, /Astraea/);   // seen at the same spot on two nights, so the asteroid is not the whole answer
   const q = await checkPlace(place, { ...opt, compare: async () => ({ ...found, items: [] }) }); assert.equal(counted(q.finds), 0); assert.ok(q.lines.some((l) => /no possible change/.test(l.text)));
   globalThis.fetch = standIn([], { newalerts: () => null }); const b = await checkPlace(place, { ...opt, compare: async () => { throw new Error('no image within 25 s'); } }); assert.deepEqual(b.lines.filter((l) => l.bad).map((l) => l.k), ['alerts', 'compare']); assert.equal(b.marks.alerts, undefined);
 });
