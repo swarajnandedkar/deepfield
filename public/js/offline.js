@@ -196,7 +196,7 @@ async function save(id, want, ctl) {
   if (failed) return { state: 'part', message: `${n(failed)} of ${n(done)} files did not arrive${dead ? ', because its server stopped answering or the connection was lost' : ''}.${none ? '' : ' The rest are kept.'}`, bytes: fetched };
   if (none) return { state: 'none', message: keep ? 'The archive now says that this map has nothing here. The copy saved earlier is kept.' : want.overview ? 'This map has nothing at this place. Its overview is saved.' : 'This map has nothing at this place, so nothing was saved.', bytes: fetched };
   const left = area ? d.order - area.depth : 0;
-  return { state: 'saved', message: `${stored ? `${megabytes(fetched)} in ${n(stored)} files` : 'Everything was already here'}${short || left ? `, at ${sharpness(left)}` : ''}.`, bytes: fetched };
+  return { state: 'saved', message: `${stored ? `${megabytes(fetched)} in ${n(stored)} ${stored === 1 ? 'file' : 'files'}` : 'Everything was already here'}${short || left ? `, at ${sharpness(left)}` : ''}.`, bytes: fetched };
 }
 /** Delete files that nothing in the list needs, count what is left, and drop the map if that is nothing. */
 async function tidy(m, id) {
