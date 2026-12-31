@@ -21,6 +21,9 @@ export function periodGrid(span, { pmin = 0.5, pmax = span / 2, oversample = 2, 
   return Float64Array.from({ length: n }, (_, k) => 1 / (a + (k * A) / 3) ** 3);
 }
 
+/** How many trials the uniform grid would need. */
+periodGrid.count = (span, { pmin = 0.5, pmax = span / 2, oversample = 2, rho = 1, shortest = 0.25 } = {}) => ((1 / pmin - 1 / pmax) * oversample * span) / (shortest * TSUN * Math.cbrt(1 / rho) * (1 / pmax) ** (2 / 3));
+
 /**
  * time in days (sorted), flux about 1, weight per point. For each period: power (the signal residue), and the best box's
  * depth, duration (days) and mid-transit time. Trial durations run from shortest to longest times the crossing time at that period,
@@ -101,6 +104,19 @@ export function refine(time, flux, weight, P0, dur0, { steps = 40 } = {}) {
 const wrap = (t, T0, P) => { const x = (t - T0) / P, e = Math.round(x); return [(x - e) * P, e]; };   // [days from the nearest mid-transit, its number]
 
 /**
+ * Is it a dip or a wave? Fold everything on the period and fit two shapes: a box, and a smooth sine. Returns how many times worse the box does:
+ * well under 1 for a planet, whose star is level except for the dip, and over 1 for a star that swells and shrinks or turns its spots into view.
+ */
+export function wavy(time, flux, weight, { P, T0, half }) {
+  const nb = 48, S = new Float64Array(nb), W = new Float64Array(nb); for (let i = 0; i < time.length; i++) { let ph = (time[i] - T0) / P; ph -= Math.floor(ph); const b = Math.min(nb - 1, (ph * nb) | 0); S[b] += weight[i] * flux[i]; W[b] += weight[i]; }
+  let sw = 0, sy = 0; for (let b = 0; b < nb; b++) { sw += W[b]; sy += S[b]; } const mean = sy / sw, y = Array.from(S, (v, b) => (W[b] ? v / W[b] - mean : 0));
+  // Box: the share of each bin that lies inside the dip. Sine and cosine: least squares, each against the mean.
+  const box = y.map((_, b) => { let n = 0; for (let k = 0; k < 8; k++) { const ph = (b + (k + 0.5) / 8) / nb; if (Math.min(ph, 1 - ph) * P <= half) n++; } return n / 8; }), left = (shapes) => {
+    let r = y.slice(); for (const f of shapes) { let m = 0; for (let b = 0; b < nb; b++) m += W[b] * f[b]; m /= sw; let a = 0, c = 0; for (let b = 0; b < nb; b++) { const q = f[b] - m; a += W[b] * q * r[b]; c += W[b] * q * q; } const k = c > 0 ? a / c : 0; r = r.map((v, b) => v - k * (f[b] - m)); } let e = 0; for (let b = 0; b < nb; b++) e += W[b] * r[b] ** 2; return e;
+  };
+  const turn = (f) => Array.from({ length: nb }, (_, b) => f((2 * Math.PI * (b + 0.5)) / nb)), sine = left([turn(Math.cos), turn(Math.sin)]); return sine > 0 ? left([box]) / sine : 1;
+}
+/**
  * Everything worth knowing about one signal. Depths are fractions of the star's light; snr uses the scatter of averages as long
  * as the transit itself, so slow noise that survives detrending counts against the signal.
  */
@@ -130,13 +146,14 @@ export function measure(time, flux, weight, { period: P, mid: T0, duration: dur 
   // A transit sampled by only a few points is caught at different places on its way in and out each time, so each depth jitters by
   // about half of (cadence / duration); odd and even averages inherit that. Without this floor a perfectly good planet in 30-minute
   // data (WASP-18 b) shows a "5.8 sigma" odd-even difference of 4 percent.
+  const wave = wavy(time, flux, weight, { P, T0, half });
   const steps = []; for (let i = 1; i < Math.min(n, 2000); i++) steps.push(time[i] - time[i - 1]);
   const jitter = Math.max(0.005, (0.5 * median(steps)) / dur / Math.sqrt(Math.max(1, list.length / 2)));
   const shares = list.map((e) => Math.max(0, e.depth)), total = shares.reduce((a, b) => a + b, 0);
   return {
     period: P, epoch: T0, duration: dur, depth, snr, snrWhite: depth / (point * Math.sqrt(median(outW) / wi + median(outW) / wo)), transits: list.length, events: list,
     oddEven: { odd: odd.depth, even: even.depth, sigma: Math.abs(odd.depth - even.depth) / Math.hypot(odd.err, even.err, Math.SQRT2 * jitter * Math.abs(depth)) }, secondary, scan,
-    biggestShare: total > 0 && list.length ? Math.max(...shares) / total : 1, nearDumps: list.filter((e) => e.nearDump).length, scatter: { point, slow },
+    biggestShare: total > 0 && list.length ? Math.max(...shares) / total : 1, nearDumps: list.filter((e) => e.nearDump).length, wave, scatter: { point, slow },
     radius: rstar ? 109.2 * rstar * Math.sqrt(Math.max(0, depth)) : null,   // Earth radii, if the dip is a planet crossing this star alone
   };
 }
@@ -163,23 +180,37 @@ export function aliases(time, flux, weight, sig) {
 /** A fraction of the star's light in words: "0.17%", or "277 parts per million" when that would be mostly zeros. */
 export const share = (x) => (Math.abs(x) >= 0.001 ? `${+(x * 100).toPrecision(3)}%` : `${Math.round(x * 1e6)} parts per million`);
 
-/** Plain-language flags for one measured signal: { id, bad, text }. bad means the check points at something other than a planet. */
-export function vet(m, al = [], { rstar = null, rho = null } = {}) {
+// Light a surface of this temperature gives off around 0.8 micrometres, where TESS sees, on a scale that only matters as a ratio (Planck's law).
+const glow = (T) => 1 / (Math.exp(14388 / (0.8 * T)) - 1);
+/**
+ * The deepest second dip a planet could cause when it passes behind its star, as a fraction of the first dip. It can reflect at most 1/(a/R)^2 of the
+ * starlight, like a perfect mirror, and glows at most as hot as its day side can get. a/R = 4.21 period^(2/3) density^(1/3) by Kepler's third law.
+ */
+export function brightest(period, { rho, teff = 5800 }) { const aR = Math.max(1.2, 4.21 * period ** (2 / 3) * Math.cbrt(rho)); return 1 / aR ** 2 + glow(teff * Math.sqrt(1 / aR) * 0.904) / glow(teff); }
+
+/** Plain-language flags for one measured signal: { id, bad, text }. bad means the check points at something other than a planet. star: { radius, rho, teff } where known. */
+export function vet(m, al = [], { radius: rstar = null, rho = null, teff = null } = {}) {
   const flags = [];
-  if (m.transits < 2) flags.push({ id: 'single', bad: true, text: 'Only one dip was seen, so the period is a guess.' });
-  else if (m.transits < 3) flags.push({ id: 'two', bad: false, text: 'Only two dips were seen. A third would settle the period.' });
-  if (m.oddEven.sigma > 3) flags.push({ id: 'oddeven', bad: m.oddEven.sigma > 4, text: `Every other dip has a different depth (${share(m.oddEven.odd)} and ${share(m.oddEven.even)}). That is the mark of two stars eclipsing each other, with twice this period.` });
-  const sec = m.secondary.sigma > m.scan.sigma ? { ...m.secondary, phase: 0.5 } : m.scan;
-  if (sec.sigma > 4 && sec.depth > 0) {
-    // A planet's second dip is its own light going behind the star. Even a perfect mirror in that orbit could reflect no more than
-    // depth / (a/R)^2, with a/R = 4.21 period^(2/3) density^(1/3). Anything clearly brighter shines by itself: a star.
-    const ratio = sec.depth / m.depth, mirror = rho ? m.depth / (4.21 * m.period ** (2 / 3) * Math.cbrt(rho)) ** 2 : Infinity, tooBright = sec.depth - 2 * (sec.depth / sec.sigma) > mirror, where = Math.abs(sec.phase - 0.5) < 0.03 ? 'half an orbit later' : `${Math.round(sec.phase * 100)}% of an orbit later`;
-    flags.push(ratio > 0.1 || sec.depth > 1e-3 || tooBright
-      ? { id: 'secondary', bad: true, text: `There is a second dip of ${share(sec.depth)} ${where}${tooBright && ratio <= 0.1 && sec.depth <= 1e-3 ? `, more light than a planet could reflect (${share(mirror)} at most)` : ''}. The companion shines by itself, so it is a star.` }
-      : { id: 'secondary-small', bad: false, text: `There is a faint second dip of ${share(sec.depth)} ${where}. It could be the glowing day side of a hot giant planet, or a faint companion star.` });
+  if (m.transits < 2) flags.push({ id: 'single', bad: false, text: 'Only one dip was seen, so there is no period yet.' });
+  else if (m.transits < 3) flags.push({ id: 'two', bad: false, text: 'Only two dips were seen. The period is the time between them, or a fraction of it if some fell into gaps. A third would settle it.' });
+  // With one or two dips there is nothing to compare, and "elsewhere in the orbit" has no meaning.
+  if (m.transits >= 3) {
+    if (m.oddEven.sigma > 3) flags.push({ id: 'oddeven', bad: m.oddEven.sigma > 4 && Math.abs(m.oddEven.odd - m.oddEven.even) > 0.05 * m.depth, text: `Every other dip has a different depth (${share(m.oddEven.odd)} and ${share(m.oddEven.even)}). Two stars eclipsing each other, with twice this period, look like that.` });
+    // The dip half an orbit later is looked for in one place, so 4 sigma is rare by chance. The scan tries a hundred places and needs more.
+    const sec = m.scan.sigma > 6 && m.scan.sigma > m.secondary.sigma ? m.scan : m.secondary.sigma > 4 ? { ...m.secondary, phase: 0.5 } : null;
+    if (sec && sec.depth > 0) {
+      const ratio = sec.depth / m.depth, most = rho ? brightest(m.period, { rho, teff: teff || 5800 }) : null, tooBright = most ? sec.depth - 2 * (sec.depth / sec.sigma) > 1.5 * most * m.depth : ratio > 0.15 || sec.depth > 2e-3, where = Math.abs(sec.phase - 0.5) < 0.03 ? 'half an orbit later' : `${Math.round(sec.phase * 100)}% of an orbit later`;
+      flags.push(tooBright
+        ? { id: 'secondary', bad: true, text: `There is a second dip of ${share(sec.depth)} ${where}${most ? `. A planet there could give ${share(most * m.depth)} at most, by reflecting light and glowing` : ''}. The companion probably shines by itself, so it is probably a star.` }
+        : { id: 'secondary-small', bad: false, text: `There is a faint second dip of ${share(sec.depth)} ${where}. It could be the glowing day side of a hot giant planet, or a faint companion star.` });
+    }
   }
-  if (m.depth > 0.04) flags.push({ id: 'deep', bad: true, text: `The dip is ${share(m.depth)} deep. No planet blocks that much of a star like the Sun.` });
-  if (rstar && m.radius > 22) flags.push({ id: 'big', bad: true, text: `Whatever crosses this star is ${m.radius.toFixed(0)} times as wide as the Earth. Jupiter is 11 times as wide, so this is a small star.` });
+  if (rstar) {
+    if (m.radius > 25) flags.push({ id: 'big', bad: true, text: `Whatever crosses this star is ${m.radius.toFixed(0)} times as wide as the Earth. The most swollen planets known reach about 23, so this is probably a small star.` });
+    else if (m.radius > 20) flags.push({ id: 'swollen', bad: false, text: `Whatever crosses this star is ${m.radius.toFixed(0)} times as wide as the Earth. A few very hot, swollen planets are that large, and so are the smallest stars.` });
+  } else if (m.depth > 0.04) flags.push({ id: 'deep', bad: true, text: `The dip is ${share(m.depth)} deep. On a star like the Sun no planet blocks that much, and the size of this star is not known.` });
+  // Confirmed planets scored 0.01 to 0.32 here, pulsating and flaring stars 0.66 to 0.98. Noise pushes everything towards 1, so faint dips need more to be judged.
+  if (m.transits >= 3 && m.wave > (m.snr > 11 ? 0.5 : 0.8)) flags.push({ id: 'wave', bad: true, text: 'Laid over each other, the orbits do not show a sharp dip in a level line: the brightness goes up and down the rest of the time too. Stars that pulsate, flare or are covered in spots do that.' });
   if (m.transits >= 3 && m.biggestShare > 0.6) flags.push({ id: 'oneevent', bad: true, text: `One single dip makes up ${(m.biggestShare * 100).toFixed(0)}% of the signal, so it may not repeat at all. Look at each dip on its own.` });
   // Dumps come every 2.5 to 5 days, so one dip in five lands near one by chance; half of them doing so is no accident.
   if (m.nearDumps && m.nearDumps >= m.transits / 2) flags.push({ id: 'dumps', bad: m.nearDumps >= 2 || m.transits === 1, text: `${m.nearDumps} of the ${m.transits} dips happen when the spacecraft fired its thrusters, which shakes the picture and can fake a dip.` });
@@ -193,9 +224,10 @@ export function vet(m, al = [], { rstar = null, rho = null } = {}) {
  * lc: { time, flux, weight } from prepare(). Stops after "most" signals or when a peak falls below sdeStop.
  * engine: bls, or a drop-in for it that shares the periods out between workers (see worker.js).
  */
-export async function search(lc, { pmin = 0.5, pmax, oversample = 2, rho = 1, uniform = true, most = 4, sdeStop = 7, dumps = [], rstar = null, floor = 0.5 / 24, pad = 1.5, limit = 400000, progress, engine = bls } = {}) {
-  let { time, flux, weight } = lc; const span = time[time.length - 1] - time[0], periods = periodGrid(span, { pmin, pmax: pmax || span / 2, oversample, rho, uniform }), found = [], runs = [];
-  // Trials grow with the square of the time spanned (uniform) or linearly (cube-root). Two sectors two years apart mean millions.
+export async function search(lc, { pmin = 0.5, pmax, oversample = 2, rho = 1, uniform = true, most = 4, sdeStop = 7, dumps = [], star = {}, floor = 0.5 / 24, pad = 1.5, limit = 400000, progress, engine = bls } = {}) {
+  let { time, flux, weight } = lc; const span = time[time.length - 1] - time[0], top = pmax || Math.min(60, span / 2), found = [], runs = [];
+  // Trials grow with the square of the time spanned (uniform) or linearly (cube-root). The thresholds were set on uniform grids, so those are used while they are affordable.
+  const even = periodGrid.count(span, { pmin, pmax: top, oversample, rho }) <= 120000, periods = periodGrid(span, { pmin, pmax: top, oversample, rho, uniform: uniform && even });
   if (periods.length > limit) throw new Error('These sectors span too long a time to search in one go. Choose fewer sectors, or a shorter longest period');
   // The search runs on the binned series; every measurement after it uses the full-cadence one, where transit edges are sharp.
   let fine = lc.native ? { time: lc.native.time, flux: lc.native.flux, weight: lc.native.weight || new Float64Array(lc.native.time.length).fill(1) } : { time, flux, weight };
@@ -205,11 +237,11 @@ export async function search(lc, { pmin = 0.5, pmax, oversample = 2, rho = 1, un
     runs.push({ ms, points: time.length, periods: periods.length });
     if (!(spec.power[j] > 0)) break;
     const F = [fine.time, fine.flux, fine.weight];
-    let box = refine(...F, periods[j], spec.duration[j]), m = measure(...F, box, { dumps, rstar }), folded = 1;
+    let box = refine(...F, periods[j], spec.duration[j]), m = measure(...F, box, { dumps, rstar: star.radius || null }), folded = 1;
     // Safety net: if the dips are just as deep when folded at a half, third ... sixth of the period, that shorter period is the real one.
-    for (let d = 6; d >= 2; d--) { if (m.period / d < pmin * 0.8) continue; const r = refine(...F, m.period / d, m.duration, { steps: 12 }); if (!(r.v > 0)) continue; const x = measure(...F, r, { dumps, rstar }); if (x.depth > 0.75 * m.depth && x.snr > m.snr) { box = refine(...F, r.period, r.duration); m = measure(...F, box, { dumps, rstar }); folded = d; break; } }
+    for (let d = 6; d >= 2; d--) { if (m.period / d < 0.2) continue; const r = refine(...F, m.period / d, m.duration, { steps: 12 }); if (!(r.v > 0)) continue; const x = measure(...F, r, { dumps, rstar: star.radius || null }); if (x.depth > 0.75 * m.depth && x.snr > m.snr) { box = refine(...F, r.period, r.duration); m = measure(...F, box, { dumps, rstar: star.radius || null }); folded = d; break; } }
     const al = aliases(...F, m);
-    const sig = { ...m, sde: det.sde, sdeRobust: det.sdeRobust, folded, grid: { period: periods[j], depth: spec.depth[j], duration: spec.duration[j] }, aliases: al, flags: vet(m, al, { rstar, rho }), harmonicOf: null, spectrum: k === 0 ? { periods, power: spec.power } : undefined };
+    const sig = { ...m, sde: det.sde, sdeRobust: det.sdeRobust, folded, grid: { period: periods[j], depth: spec.depth[j], duration: spec.duration[j] }, aliases: al, flags: vet(m, al, star), harmonicOf: null, spectrum: k === 0 ? { periods, power: spec.power } : undefined };
     for (const f of found) { const h = harmonic(sig.period, f.period) || (Math.abs(sig.period / f.period - 1) < 0.005 ? '1/1' : null); if (h) { sig.harmonicOf = { period: f.period, ratio: h }; sig.flags.unshift({ id: 'leftover', bad: true, text: `Not a new signal: its period is a simple fraction or multiple (${h}) of the ${f.period.toFixed(4)}-day signal already found, so this is what was left of that one.` }); break; } }
     found.push(sig); progress?.(sig);
     if (det.sde < sdeStop) break;

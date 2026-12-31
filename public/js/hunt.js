@@ -22,7 +22,7 @@ const STEPS = [
 ];
 
 export function show(root) {
-  const stars = Object.values(store.get('planethunt', {})), patches = store.get('patches', []), hits = stars.filter((x) => x.grade === 'signal').length + patches.filter((x) => x.best).length;
+  const list = (v) => (v && typeof v === 'object' ? Object.values(v).filter((x) => x && typeof x === 'object') : []), stars = list(store.get('planethunt', {})), patches = list(store.get('patches', [])), hits = stars.filter((x) => x.grade === 'signal').length + patches.filter((x) => x.best).length;
   root.append(h('section', { class: 'page hunt' }, h('h1', null, 'Hunt'), subnav('hunt'),
     h('p', { class: 'lede' }, 'Space telescopes publish far more than astronomers have time to look at. In 2026 a new dwarf planet candidate turned up in images that had been public for years. These tools let you look through the same data yourself.'),
     h('ul', { class: 'ways' }, WAYS.map(([id, t, what, time, first]) => h('li', null, h('h2', null, h('a', { href: `#/${id}` }, t)), h('p', null, what), h('p', { class: 'dim' }, time), first && h('p', null, h('a', { href: first[1] }, first[0]))))),

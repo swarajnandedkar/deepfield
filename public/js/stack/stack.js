@@ -66,23 +66,26 @@ export function clean(cube, { badBits = 0, star = 'running', window = 4, inner =
   const { nx, ny, time, quality } = cube, P = nx * ny, started = Date.now();
   // 1. Which exposures to use at all.
   let keep = [];
-  for (let f = 0; f < cube.n; f++) { const v = cube.flux[f * P + (P >> 1)]; if (time[f] === time[f] && time[f] > 0 && v === v && !(quality[f] & badBits) && (v !== 0 || cube.flux[f * P] !== 0)) keep.push(f); }
+  // Pixels past the edge of the detector are blank (or zero) in every image. They carry no weight anywhere below.
+  const blank = new Uint8Array(P).fill(1); for (let f = 0; f < cube.n; f += Math.max(1, cube.n >> 5)) for (let i = 0; i < P; i++) { const v = cube.flux[f * P + i]; if (v === v && v !== 0) blank[i] = 0; }
+  const live = []; for (let i = 0; i < P; i++) if (!blank[i]) live.push(i); if (live.length < 200) throw new Error('almost all of this patch lies outside the detector');
+  for (let f = 0; f < cube.n; f++) { if (!(time[f] === time[f] && time[f] > 0) || (quality[f] & badBits)) continue; let some = 0; for (let q = 0; q < live.length; q += 7) { const v = cube.flux[f * P + live[q]]; if (v === v && v !== 0) some++; } if (some * 7 > live.length * 0.5) keep.push(f); }
   let n = keep.length; const d = new Float32Array(n * P), scratch = new Float32Array(Math.max(P, n));
   // 2. Take off each exposure's sky level: the median pixel.
   const sky = new Float32Array(n);
-  for (let k = 0; k < n; k++) { const src = cube.flux.subarray(keep[k] * P, keep[k] * P + P); scratch.set(src); const m = sky[k] = select(scratch, P); for (let i = 0; i < P; i++) d[k * P + i] = src[i] - m; }
+  for (let k = 0; k < n; k++) { const src = cube.flux.subarray(keep[k] * P, keep[k] * P + P); let q = 0; for (const i of live) if (src[i] === src[i]) scratch[q++] = src[i]; const m = sky[k] = select(scratch, q); for (let i = 0; i < P; i++) d[k * P + i] = blank[i] ? 0 : src[i] - m; }
   const t = Float64Array.from(keep, (f) => time[f]);
   // 3. Take off what stays put: each pixel's own typical value.
   if (star === 'median') {
-    for (let i = 0; i < P; i++) { for (let k = 0; k < n; k++) scratch[k] = d[k * P + i]; const m = select(scratch, n); for (let k = 0; k < n; k++) d[k * P + i] -= m; }
+    for (const i of live) { let q = 0; for (let k = 0; k < n; k++) { const v = d[k * P + i]; if (v === v) scratch[q++] = v; } const m = q ? select(scratch, q) : 0; for (let k = 0; k < n; k++) d[k * P + i] -= m; }
   } else if (star === 'running') {
     // Medians at knots a quarter-window apart, joined by straight lines: close to a true running median at a fraction of the cost.
     const half = window / 2, step = inner ? inner / 2 : window / 4, knots = []; for (let x = t[0]; x < t[n - 1] + step; x += step) knots.push(x);
     const lo = new Int32Array(knots.length), hi = new Int32Array(knots.length);
     for (let j = 0, a = 0, b = 0; j < knots.length; j++) { while (a < n && t[a] < knots[j] - half) a++; while (b < n && t[b] <= knots[j] + half) b++; lo[j] = a; hi[j] = b; }
     const base = new Float32Array(knots.length);
-    for (let i = 0; i < P; i++) {
-      for (let j = 0; j < knots.length; j++) { let m = 0; for (let k = lo[j]; k < hi[j]; k++) if (!inner || Math.abs(t[k] - knots[j]) >= inner) scratch[m++] = d[k * P + i]; base[j] = m > 4 ? select(scratch, m) : NaN; }
+    for (const i of live) {
+      for (let j = 0; j < knots.length; j++) { let m = 0; for (let k = lo[j]; k < hi[j]; k++) if (!inner || Math.abs(t[k] - knots[j]) >= inner) { const v = d[k * P + i]; if (v === v) scratch[m++] = v; } base[j] = m > 4 ? select(scratch, m) : NaN; }
       for (let j = 0; j < knots.length; j++) if (base[j] !== base[j]) { let q = j; while (q < knots.length && base[q] !== base[q]) q++; base[j] = q < knots.length ? base[q] : (j ? base[j - 1] : 0); }
       for (let k = 0, j = 0; k < n; k++) { while (j < knots.length - 2 && t[k] >= knots[j + 1]) j++; const u = Math.min(1, Math.max(0, (t[k] - knots[j]) / step)); d[k * P + i] -= base[j] * (1 - u) + base[Math.min(knots.length - 1, j + 1)] * u; }
     }
@@ -92,10 +95,10 @@ export function clean(cube, { badBits = 0, star = 'running', window = 4, inner =
   for (let k = 0; k < n; k++) {
     const img = d.subarray(k * P, k * P + P);
     if (G > 1) {
-      for (let gy = 0; gy < G; gy++) for (let gx = 0; gx < G; gx++) { let m = 0; const x1 = Math.floor(((gx + 1) * nx) / G), y1 = Math.floor(((gy + 1) * ny) / G); for (let y = Math.floor((gy * ny) / G); y < y1; y++) for (let x = Math.floor((gx * nx) / G); x < x1; x++) scratch[m++] = img[y * nx + x]; block[gy * G + gx] = select(scratch, m); }
+      for (let gy = 0; gy < G; gy++) for (let gx = 0; gx < G; gx++) { let m = 0; const x1 = Math.floor(((gx + 1) * nx) / G), y1 = Math.floor(((gy + 1) * ny) / G); for (let y = Math.floor((gy * ny) / G); y < y1; y++) for (let x = Math.floor((gx * nx) / G); x < x1; x++) { const i = y * nx + x; if (!blank[i] && img[i] === img[i]) scratch[m++] = img[i]; } block[gy * G + gx] = m > 8 ? select(scratch, m) : 0; }
       for (let y = 0; y < ny; y++) { const v = Math.min(G - 1, Math.max(0, ((y + 0.5) / ny) * G - 0.5)), j = Math.min(G - 2, Math.floor(v)), fy = v - j; for (let x = 0; x < nx; x++) { const u = Math.min(G - 1, Math.max(0, ((x + 0.5) / nx) * G - 0.5)), i = Math.min(G - 2, Math.floor(u)), fx = u - i; img[y * nx + x] -= (block[j * G + i] * (1 - fx) + block[j * G + i + 1] * fx) * (1 - fy) + (block[(j + 1) * G + i] * (1 - fx) + block[(j + 1) * G + i + 1] * fx) * fy; } }
     }
-    scratch.set(img); const [m, s] = spread(scratch, P); for (let i = 0; i < P; i++) img[i] -= m; noise[k] = s;
+    let q = 0; for (const i of live) if (img[i] === img[i]) scratch[q++] = img[i]; const [m, s] = spread(scratch, q); for (const i of live) img[i] -= m; noise[k] = s;
   }
   // 5. Drop exposures far noisier than the rest (scattered light from the Earth and Moon, pointing trouble).
   scratch.set(noise); const typical = select(scratch, n), used = [];
@@ -103,8 +106,8 @@ export function clean(cube, { badBits = 0, star = 'running', window = 4, inner =
   // 6. Each pixel's own noise relative to its exposures': pixels under bright stars never settle down.
   const rel = new Float32Array(P).fill(1);
   if (weights) {
-    for (let i = 0; i < P; i++) { let m = 0; for (const k of used) scratch[m++] = Math.abs(d[k * P + i] / noise[k]); rel[i] = Math.max(0.5, 1.4826 * select(scratch, m)); }
-    scratch.set(rel); const mid = select(scratch, P); for (let i = 0; i < P; i++) rel[i] = Math.max(1, rel[i] / mid);
+    for (const i of live) { let m = 0; for (const k of used) { const v = d[k * P + i]; if (v === v) scratch[m++] = Math.abs(v / noise[k]); } rel[i] = m ? Math.max(0.5, 1.4826 * select(scratch, m)) : 1; }
+    live.forEach((i, q) => { scratch[q] = rel[i]; }); const mid = select(scratch, live.length); for (let i = 0; i < P; i++) rel[i] = Math.max(1, rel[i] / mid);
   }
   // 7. Signal over variance (A) and one over variance (B), then the matched filter: A with the PSF, B with its square.
   const N = used.length, A = new Float32Array(N * P), B = new Float32Array(N * P), tt = new Float64Array(N), frames = new Int32Array(N), sig = new Float32Array(N); let clipped = 0;
@@ -113,7 +116,7 @@ export function clean(cube, { badBits = 0, star = 'running', window = 4, inner =
   if (hat && R) { let m = 0; for (const v of ker) m += v; m /= ker.length; for (let i = 0; i < ker.length; i++) ker[i] -= m; }
   for (let j = 0; j < N; j++) {
     const k = used[j], s = weights ? noise[k] : typical; tt[j] = t[k] - ref; frames[j] = keep[k]; sig[j] = noise[k];
-    for (let i = 0; i < P; i++) { const v = d[k * P + i], e = s * rel[i]; if (clip && Math.abs(v) > clip * e) { tmpA[i] = 0; tmpB[i] = 0; clipped++; } else { const w = 1 / (e * e); tmpA[i] = v * w; tmpB[i] = w; } }
+    for (let i = 0; i < P; i++) { const v = d[k * P + i], e = s * rel[i]; if (blank[i] || v !== v || (clip && Math.abs(v) > clip * e)) { tmpA[i] = 0; tmpB[i] = 0; if (!blank[i]) clipped++; } else { const w = 1 / (e * e); tmpA[i] = v * w; tmpB[i] = w; } }
     const oa = A.subarray(j * P, j * P + P), ob = B.subarray(j * P, j * P + P);
     if (!R) { oa.set(tmpA); ob.set(tmpB); continue; }
     for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
@@ -122,7 +125,7 @@ export function clean(cube, { badBits = 0, star = 'running', window = 4, inner =
       oa[y * nx + x] = a; ob[y * nx + x] = b;
     }
   }
-  return { A, B, t: tt, n: N, nx, ny, t0: ref, frames, noise: sig, typicalNoise: typical, sky, rel, dropped: { quality: cube.n - keep.length, spike: n - N }, clipped, residual: d, residualFrames: keep, ms: Date.now() - started };
+  return { A, B, t: tt, n: N, nx, ny, t0: ref, frames, noise: sig, typicalNoise: typical, sky, rel, dropped: { quality: cube.n - keep.length, spike: n - N }, clipped, residual: d, residualFrames: keep, blank, ms: Date.now() - started };
 }
 
 /** Whole-pixel shifts for a straight path: vx, vy in pixels per day. */
@@ -222,13 +225,17 @@ export function binCube(c, b, cadence) {
   return { ...c, A, B, t, n, binned: b };
 }
 
-/** Direction of decreasing ecliptic longitude (the way distant bodies drift near opposition) in pixel axes, in degrees from +x towards +y. toPix from cube.mjs projector. */
-export function retrograde(toPix, ra, dec) {
-  const D = Math.PI / 180, e = 23.4392911 * D, a = ra * D, d = dec * D;
-  const lat = Math.asin(Math.sin(d) * Math.cos(e) - Math.cos(d) * Math.sin(e) * Math.sin(a)), lon = Math.atan2(Math.sin(a) * Math.cos(e) + Math.tan(d) * Math.sin(e), Math.cos(a));
-  const back = (l, b) => { const dd = Math.asin(Math.sin(b) * Math.cos(e) + Math.cos(b) * Math.sin(e) * Math.sin(l)), aa = Math.atan2(Math.sin(l) * Math.cos(e) - Math.tan(b) * Math.sin(e), Math.cos(l)); return [((aa / D) + 360) % 360, dd / D]; };
-  const p0 = toPix(...back(lon, lat)), p1 = toPix(...back(lon - 0.01 * D, lat));
-  return { angle: Math.atan2(p1[1] - p0[1], p1[0] - p0[0]) / D, lon: ((lon / D) + 360) % 360, lat: lat / D };
+/**
+ * Which way a distant body seems to slide, in pixel axes (degrees from +x towards +y): nearly all of its motion is the Earth's own, seen backwards.
+ * jd: Julian Date of the middle of the observation. toPix from projector() in cube.js. Also gives the place's ecliptic longitude and latitude.
+ */
+export function drift(toPix, ra, dec, jd) {
+  const D = Math.PI / 180, e = 23.4392911 * D, a = ra * D, d = dec * D, ce = Math.cos(e), se = Math.sin(e);
+  const x = Math.cos(d) * Math.cos(a), y = Math.cos(d) * Math.sin(a), z = Math.sin(d), u = [x, y * ce + z * se, z * ce - y * se];   // the place as a direction, in ecliptic axes
+  const n = jd - 2451545, g = (357.528 + 0.9856003 * n) * D, L = (280.46 + 0.9856474 * n + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g) + 180) * D, v = [-Math.sin(L), Math.cos(L), 0];   // the Earth moves at right angles to its place seen from the Sun
+  const along = v[0] * u[0] + v[1] * u[1] + v[2] * u[2], step = u.map((q, i) => q - 1e-4 * (v[i] - along * q)), back = ([p, q, r]) => { const Y = q * ce - r * se, Z = q * se + r * ce; return [((Math.atan2(Y, p) / D) + 360) % 360, Math.asin(Z / Math.hypot(p, Y, Z)) / D]; };
+  const p0 = toPix(...back(u)), p1 = toPix(...back(step));
+  return { angle: Math.atan2(p1[1] - p0[1], p1[0] - p0[0]) / D, lon: ((Math.atan2(u[1], u[0]) / D) + 360) % 360, lat: Math.asin(u[2]) / D };
 }
 
 /**
@@ -264,18 +271,33 @@ export function slices(c, p, count = 8, scatter = 1) {
   return Array.from(a, (v, k) => ({ t: from + (k + 0.5) * step, snr: b[k] > 0 ? v / Math.sqrt(b[k]) / scatter : null, flux: b[k] > 0 ? v / b[k] : null, err: b[k] > 0 ? scatter / Math.sqrt(b[k]) : null }));
 }
 /** How the signal fades when the assumed speed is wrong, along the direction of motion: [speed offset in arcsec per hour, S/N]. */
-export function focus(c, p, reach = 0.3, steps = 6) {
-  const v = Math.hypot(p.vx, p.vy) || 1, ux = p.vx / v, uy = p.vy / v, k = ARCSEC_PER_PX / 24;
+export function focus(c, p, scale = ARCSEC_PER_PX, reach = 0.3, steps = 6) {
+  const v = Math.hypot(p.vx, p.vy) || 1, ux = p.vx / v, uy = p.vy / v, k = scale / 24;
   return Array.from({ length: 2 * steps + 1 }, (_, i) => { const d = ((i - steps) / steps) * reach; return [d * k, measure(c, p.vx + ux * d, p.vy + uy * d, p.x, p.y, 1).snr]; });
 }
-/** The brightest thing that stands still under the path: how many magnitudes, from the summed 3 x 3 pixels of the average image. */
-export function starOnPath(mean, nx, ny, p, t0, t1) {
-  let top = 0, at = null;
-  for (let q = 0; q <= 200; q++) {
-    const t = t0 + ((t1 - t0) * q) / 200, x = Math.round(p.x + p.vx * t), y = Math.round(p.y + p.vy * t);
-    for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) { const X = x + u, Y = y + v; if (X < 1 || Y < 1 || X >= nx - 1 || Y >= ny - 1) continue; let s = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) s += mean[(Y + b) * nx + X + a]; if (s > top) { top = s; at = [X, Y]; } }
+/** Pixels within two of a star brighter than mag, from the summed 3 x 3 pixels of the average image. */
+export function glare(mean, nx, ny, mag) {
+  const out = new Uint8Array(nx * ny), top = 10 ** (-0.4 * (mag - ZEROPOINT));
+  for (let y = 1; y < ny - 1; y++) for (let x = 1; x < nx - 1; x++) { let s = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) s += mean[(y + b) * nx + x + a]; if (!(s > top)) continue; for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) if (x + u >= 0 && y + v >= 0 && x + u < nx && y + v < ny) out[(y + v) * nx + x + u] = 1; }
+  return out;
+}
+/**
+ * The signal from only those images in which the object was clear of bright stars, and the share of the trust they carry. Nearly every path crosses
+ * a star at some time, so crossing one proves nothing; what matters is whether the light is still there when the star is not.
+ */
+export function clearOf(c, p, glared, scatter = 1) {
+  const { nx, ny } = c, P = nx * ny; let a = 0, b = 0, all = 0;
+  for (let f = 0; f < c.n; f++) {
+    const x = p.x + p.vx * c.t[f], y = p.y + p.vy * c.t[f], ix = Math.floor(x), iy = Math.floor(y); if (ix < 0 || iy < 0 || ix >= nx - 1 || iy >= ny - 1) continue;
+    const fx = x - ix, fy = y - iy, i = f * P + iy * nx + ix, hit = glared[Math.round(y) * nx + Math.round(x)]; for (const [w, o] of [[(1 - fx) * (1 - fy), 0], [fx * (1 - fy), 1], [(1 - fx) * fy, nx], [fx * fy, nx + 1]]) { all += w * c.B[i + o]; if (!hit) { a += w * c.A[i + o]; b += w * c.B[i + o]; } }
   }
-  return top > 0 ? { mag: ZEROPOINT - 2.5 * Math.log10(top), at } : null;
+  return { snr: b > 0 ? a / Math.sqrt(b) / scatter : 0, share: all > 0 ? b / all : 0 };
+}
+/** In how many of the images, as a share, the object is bright enough to be seen by itself. */
+export function plainlySeen(c, p, clip = 5) {
+  const { nx, ny } = c, P = nx * ny, at = new Map(c.residualFrames.map((f, i) => [f, i])); let hit = 0, all = 0;
+  for (let f = 0; f < c.n; f++) { const x = Math.round(p.x + p.vx * c.t[f]), y = Math.round(p.y + p.vy * c.t[f]); if (x < 0 || y < 0 || x >= nx || y >= ny) continue; all++; const i = y * nx + x; if (c.residual[at.get(c.frames[f]) * P + i] > clip * c.noise[f] * c.rel[i]) hit++; }
+  return all ? hit / all : 0;
 }
 /** Sharpen a peak: speeds around it at a quarter of the grid step, with part-pixel shifts. */
 export function refine(c, p, step) {
@@ -296,21 +318,21 @@ export function halves(list) {
   return [a, b].map((q) => ({ snr: q.snr, share: q.w / t }));
 }
 
-// strong, look: times the noise. faded: a steady object gives each half its fair share of the signal; under this fraction of it, something else is going on.
-// drowned: the strongest peak that left-over starlight made in tests was 15 times the noise, so above that a star under the path is a remark and no longer a reason.
-export const RULES = { strong: 12, look: 8, faded: 0.57, slow: 0.4, star: 14, drowned: 15 };
+// strong, look: times the noise. faded: any part of the time should give its fair share of the signal; under this fraction of it, something else is going on.
+export const RULES = { strong: 12, look: 8, faded: 0.57, slow: 0.4, star: 14 };
 /**
- * What to call a peak. Each reason says why it may not be real. s: { snr, halves (see above), speed (arcsec per hour), star (magnitude under the path or null) }.
+ * What to call a peak. Each reason says why it may not be real. s: { snr, halves (see above), speed (arcsec per hour), clear (see clearOf) }.
  *   'strong'  stands clear of everything star residuals have produced in tests      'possible'  needs a second look in other data
  *   'doubtful' something about it points to a star, a flash or another object's track
  */
 export function grade(s) {
-  const why = [], notes = [], [a, b] = s.halves;
+  const why = [], [a, b] = s.halves, fair = (q) => q.snr >= RULES.faded * s.snr * Math.sqrt(q.share);
   if (Math.min(a.share, b.share) < 0.12) why.push('It was inside this patch for only half of the time or less, so there is no telling whether it shone throughout. Search a larger patch around it.');
-  else if (s.halves.some((q) => q.snr < RULES.faded * s.snr * Math.sqrt(q.share))) why.push('Almost all of its light comes from one half of the observation. A real object shines in both.');
+  else if (!s.halves.every(fair)) why.push('Almost all of its light comes from one half of the observation. A real object shines in both.');
   if (s.speed < RULES.slow) why.push('It hardly moves. At this speed, left-over starlight looks the same.');
-  if (s.star !== null && s.star < RULES.star) (s.snr < RULES.drowned ? why : notes).push(`Its path crosses a bright star (about magnitude ${s.star.toFixed(1)}), whose light is never removed perfectly.`);
-  return { grade: s.snr < RULES.look ? 'none' : why.length ? 'doubtful' : s.snr >= RULES.strong ? 'strong' : 'possible', why: [...why, ...notes] };
+  if (s.clear && s.clear.share < 0.2) why.push(`Bright stars lie under almost all of its path, and their light is never removed perfectly.`);
+  else if (s.clear && !fair(s.clear)) why.push('Its light fades when it is clear of the bright stars on its path. That points to left-over starlight.');
+  return { grade: s.snr < RULES.look ? 'none' : why.length ? 'doubtful' : s.snr >= RULES.strong ? 'strong' : 'possible', why };
 }
 
 /**

@@ -112,7 +112,9 @@ export class CubeReader {
       // Running average of the good exposures in this group.
       if (t === t && !(q & this.badBits)) {
         const f = this.image(b, c.FLUX.at), out = this.flux, o = k * P;
-        if (f[0] === f[0]) { for (let i = 0; i < P; i++) out[o + i] += f[i]; this.time[k] += t; this.timecorr[k] += v.getFloat32(c.TIMECORR.at); this.used[k]++; if (!this.cadence[k]) this.cadence[k] = v.getInt32(c.CADENCENO.at); }
+        // At the edge of a detector some pixels are blank in every image. Only an image that is blank all over is left out.
+        let some = false; for (let i = 0; i < P && !some; i++) some = f[i] === f[i];
+        if (some) { for (let i = 0; i < P; i++) out[o + i] += f[i]; this.time[k] += t; this.timecorr[k] += v.getFloat32(c.TIMECORR.at); this.used[k]++; if (!this.cadence[k]) this.cadence[k] = v.getInt32(c.CADENCENO.at); }
       }
       if (++this.inBin === this.bin || this.rows + 1 === this.total) this.closeBin();
     }

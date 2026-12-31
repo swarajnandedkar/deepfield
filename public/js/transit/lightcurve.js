@@ -143,9 +143,10 @@ export function prepare(files, { method = 'biweight', window = 0.75, gap = 0.5, 
     const t = Float64Array.from(ok, (i) => p.time[i]), f = Float64Array.from(ok, (i) => p.flux[i]), b = coarse ? bin(t, f, binTo) : { time: t, flux: f, weight: new Float64Array(t.length).fill(1) };
     const tr = trend(b.time, b.flux, { method, window, gap, skip: inTransit(b.time) }), fine = interpolate(b.time, tr, t);
     // Optionally drop the first and last "edge" days of each stretch, where the window is one-sided and ramps are common.
-    const keep = new Uint8Array(b.time.length).fill(1); if (edge > 0) for (const [from, to] of segments(b.time, gap)) for (let i = from; i < to; i++) if (b.time[i] - b.time[from] < edge || b.time[to - 1] - b.time[i] < edge) keep[i] = 0;
+    // Pulsating giants in small apertures can drop close to zero light; dividing by that would turn noise into a dip of many times the star.
+    const keep = Uint8Array.from(tr, (v) => (v > 0.2 ? 1 : 0)); if (edge > 0) for (const [from, to] of segments(b.time, gap)) for (let i = from; i < to; i++) if (b.time[i] - b.time[from] < edge || b.time[to - 1] - b.time[i] < edge) keep[i] = 0;
     for (let i = 0; i < b.time.length; i++) if (keep[i]) { T.push(b.time[i]); F.push(b.flux[i] / tr[i]); W.push(b.weight[i]); R.push(tr[i]); }
-    for (let i = 0; i < t.length; i++) { NT.push(t[i]); NF.push(f[i] / fine[i]); }
+    for (let i = 0; i < t.length; i++) if (fine[i] > 0.2) { NT.push(t[i]); NF.push(f[i] / fine[i]); }
     sectors.push({ ...p.meta, spikes: p.time.length - ok.length, binned: b.time.length, scatter: sd });
   }
   return { time: Float64Array.from(T), flux: Float64Array.from(F), weight: Float64Array.from(W), trend: Float64Array.from(R), native: { time: Float64Array.from(NT), flux: Float64Array.from(NF) }, sectors, dumps };

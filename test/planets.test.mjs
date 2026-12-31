@@ -7,6 +7,8 @@ import { bls, periodGrid, detection, refine, measure, search, harmonic, share } 
 import { hunt } from '../public/js/transit/hunt.js';
 import { match, suspects, checks, headline, world, runs, fold, average, peaks } from '../public/js/transit/report.js';
 import { goodFile, pick, binary, routes, raw } from '../lib/planets.mjs';
+import { vet, brightest } from '../public/js/transit/bls.js';
+import { sourceOf, pulled } from '../public/js/transit/centroid.js';
 
 let seed = 7; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }, gauss = () => Math.sqrt(-2 * Math.log(rnd() || 1e-12)) * Math.cos(2 * Math.PI * rnd());
 const dip = (t, P, T0, dur, depth) => { const x = (t - T0) / P; return Math.abs(x - Math.round(x)) * P < dur / 2 ? depth : 0; };
@@ -97,4 +99,48 @@ test('the server only relays light curves, picks the right star and knows the bu
   await assert.rejects(routes.tesscurves(new URLSearchParams({ tic: "1' or 1=1" })), /TESS Input Catalog number/);
   const near = [{ tic: 1, sep: 1, tmag: 17 }, { tic: 2, sep: 7, tmag: 9 }, { tic: 3, sep: 30, tmag: 5 }]; assert.equal(pick(near).tic, 2); assert.equal(pick(near, 1).tic, 1); assert.equal(pick(near, 9), null); assert.equal(pick([]), null);
   const [cm] = await binary(199574208); assert.ok(Math.abs(cm.period - 1.268389) < 1e-4); assert.deepEqual(await binary(150428135), []);
+});
+
+const M = (o) => ({ period: 3, depth: 0.01, duration: 0.1, transits: 9, snr: 90, radius: 11, oddEven: { odd: 0.01, even: 0.01, sigma: 0.3 }, secondary: { depth: 0, err: 1e-4, sigma: 0 }, scan: { phase: 0.3, depth: 0, sigma: 1 }, biggestShare: 0.12, nearDumps: 0, wave: 0.05, ...o }), ids = (m, star = { radius: 1, rho: 1, teff: 5772 }) => vet(M(m), [], star).filter((f) => f.bad).map((f) => f.id);
+test('each check objects to its own impostor and to nothing else', () => {
+  assert.deepEqual(ids({}), []);
+  assert.deepEqual(ids({ oddEven: { odd: 0.012, even: 0.008, sigma: 9 } }), ['oddeven']); assert.deepEqual(ids({ transits: 2, oddEven: { odd: 0.012, even: 0, sigma: 9 } }), [], 'two dips cannot be compared');
+  assert.deepEqual(ids({ secondary: { depth: 0.004, err: 1e-4, sigma: 40 } }), ['secondary']); assert.deepEqual(ids({ scan: { phase: 0.6, depth: 0.003, sigma: 20 } }), ['secondary']); assert.deepEqual(ids({ scan: { phase: 0.6, depth: 0.0004, sigma: 4.5 } }), [], 'one of a hundred places may reach 4.5 by chance');
+  assert.deepEqual(ids({ nearDumps: 6 }), ['dumps']); assert.deepEqual(ids({ biggestShare: 0.8 }), ['oneevent']); assert.deepEqual(ids({ radius: 40 }), ['big']);
+  // A large planet of a small star makes a deep dip (TOI-5205 b); the depth alone only counts when the star's size is unknown.
+  assert.deepEqual(ids({ depth: 0.056, radius: 10.2 }, { radius: 0.4, rho: 6, teff: 3400 }), []); assert.deepEqual(ids({ depth: 0.056, radius: null }, {}), ['deep']);
+});
+test('a pulsating star is not taken for a planet', async () => {
+  const rows = []; for (let t = 1000; t < 1027; t += 10 / 1440) rows.push([t, 5000 * (1 + 200e-6 * gauss() + 0.0006 * Math.sin((2 * Math.PI * t) / 0.65)), 0]);
+  const r = await hunt([fits(rows)], { star: { rho: 0.5, radius: 1.5, tmag: 9, teff: 8000 } }); assert.ok(!r.signals.some((x) => x.grade === 'signal'), JSON.stringify(r.signals.map((x) => [x.grade, x.period, x.wave]))); assert.ok(r.signals.some((x) => x.flags.some((f) => f.id === 'wave')));
+});
+test('a very hot planet may glow, a cool one may not', () => {
+  // WASP-18 b's day side gives 0.034 percent of the starlight, 3.5 percent of its transit depth (Shporer et al. 2019).
+  const hot = brightest(0.9415, { rho: 0.7, teff: 6400 }); assert.ok(hot > 0.035 && hot < 0.4, `hot ${hot}`); assert.ok(brightest(20, { rho: 1, teff: 5772 }) < 0.002);
+});
+test('the neighbour test needs the sectors to agree', () => {
+  const c = (sector, sigma, arcsec, arcsecErr = 2) => ({ usable: true, sector, sigma, arcsec, arcsecErr });
+  assert.equal(sourceOf([c(1, 1, 2), c(2, 2, 3)]).state, 'here'); assert.equal(sourceOf([c(1, 1, 2), c(2, 2, 3)]).within, 9); assert.equal(sourceOf([c(1, 9, 30), c(2, 12, 34)]).state, 'away');
+  assert.equal(sourceOf([c(74, 1.4, 4), c(75, 21.8, 110)]).state, 'open', 'one bad sector is no neighbour (TOI-1768 b)'); assert.equal(sourceOf([c(8, 92, 377), c(9, 1, 2)]).state, 'open', 'a jump of 18 pixels is the camera'); assert.equal(sourceOf([c(1, 6, 30)]).state, 'open', 'a single sector needs more'); assert.equal(sourceOf([]).state, 'open');
+  // YY Gem sits beside the much brighter Castor, whose light pulls the middle of the image away from it.
+  const yy = { tmag: 7.8, neighbours: [{ sep: 71, tmag: 1.9 }] }; assert.ok(pulled(yy) > 60); assert.equal(sourceOf([c(44, 300, 30), c(45, 330, 27)], yy).state, 'open');
+});
+test('what is shown first is the most trusted data, whichever starts first', () => {
+  const f = (project, sector, start) => ({ project, sector, start, end: start + 27, cadence: 120 }); assert.deepEqual(runs([f('SPOC', 5, 100), f('GSFC-ELEANOR-LITE', 1, 0), f('GSFC-ELEANOR-LITE', 2, 27)]).map((r) => r.project), ['SPOC', 'GSFC-ELEANOR-LITE']);
+});
+test('five and six sectors in a row can be searched', () => {
+  const span = 27.4 * 6; assert.ok(periodGrid.count(span, { pmax: 60, rho: 10 }) > 400000); assert.ok(periodGrid(span, { pmax: 60, rho: 10, uniform: false }).length < 150000);
+});
+test('one or two dips are called what they are', async () => {
+  const once = (when) => { const out = []; for (let t = 1000; t < 1027; t += 10 / 1440) out.push([t, 5000 * (1 + 300e-6 * gauss() - (when.some((w) => Math.abs(t - w) < 0.12) ? 0.006 : 0)), 0]); return fits(out); }, star = { rho: 1, radius: 1, tmag: 9, teff: 5772 };
+  const one = (await hunt([once([1011.3])], { star })).signals[0]; assert.equal(one.grade, 'few'); assert.equal(one.transits, 1); assert.match(headline(one), /^One dip/); assert.ok(!checks(one, star).some((c) => c.ok === false), JSON.stringify(checks(one, star)));
+  const two = (await hunt([once([1005.2, 1017.6])], { star })).signals[0]; assert.equal(two.grade, 'few'); assert.match(headline(two), /12\.(39|40)\d days apart/);
+});
+test('a star that nearly goes out does not make a dip deeper than itself', () => {
+  const rows = []; for (let t = 1000; t < 1020; t += 10 / 1440) rows.push([t, Math.max(2, 5000 * (1 + 0.97 * Math.sin(t * 1.1)) * (1 + 0.001 * gauss())), 0]); const lc = prepare([fits(rows)]); assert.ok(lc.flux.every((v) => Number.isFinite(v) && v > -1 && v < 3), `${Math.min(...lc.flux)} to ${Math.max(...lc.flux)}`);
+});
+test('an answer with a service missing is not remembered as complete', async () => {
+  const real = globalThis.fetch; let down = true; const q = new URLSearchParams({ tic: 199574208, ra: 248.5847, dec: 57.1623 });
+  globalThis.fetch = async (u) => { const host = new URL(u).host; if (host.startsWith('vsx')) return down ? new Response('', { status: 503 }) : new Response('{"VSXObjects":{"VSXObject":[{"Name":"CM Dra","VariabilityType":"EA","Period":"1.26838965","RA2000":"248.5847","Declination2000":"57.1623"}]}}'); return new Response(host.startsWith('exoplanet') ? '[]' : '{"TCE":[]}'); };
+  try { const [a, age] = await routes.tesssignals(q); assert.deepEqual(a.failed, ['the AAVSO variable star index']); assert.equal(age, 0); down = false; const [b] = await routes.tesssignals(q); assert.equal(b.failed.length, 0); assert.ok(b.items.some((x) => x.name === 'CM Dra')); assert.ok(b.items.some((x) => x.kind === 'binary')); } finally { globalThis.fetch = real; }
 });

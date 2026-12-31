@@ -4,7 +4,7 @@
 //   { test: { mags, within, ... } }         -> { tested: [{ mag, found, of, snr }] }
 //   { share: { c, list, cover } }           -> { shared: { best, which } }     (helpers only)
 import { CubeReader, projector } from './cube.js';
-import { clean, velocityGrid, search, binCube, refine, slices, halves, without, focus, starOnPath, grade, distance, retrograde, plant, ARCSEC_PER_PX, RULES } from './stack.js';
+import { clean, velocityGrid, search, binCube, refine, slices, halves, without, focus, glare, clearOf, plainlySeen, grade, distance, drift, plant, ARCSEC_PER_PX, RULES } from './stack.js';
 
 // Exposures the mission marks as spoiled: attitude tweaks, safe mode, pointing trouble, thruster firings, manual exclusion. Scattered light is left to the weights.
 const SPOILED = 1 | 2 | 4 | 8 | 32 | 128;
@@ -30,9 +30,9 @@ async function load({ url, bin }) {
   ready = clean(cube, { ...HOW, clip: 5 });
   // The average image, for showing the stars. Its darkest tenth stands for the sky.
   const P = cube.nx * cube.ny, mean = new Float32Array(P); let used = 0;
-  for (const f of ready.frames) { const o = f * P; for (let i = 0; i < P; i++) mean[i] += cube.flux[o + i]; used++; }
-  for (let i = 0; i < P; i++) mean[i] /= used; const sky = Float32Array.from(mean).sort()[Math.floor(P / 10)]; for (let i = 0; i < P; i++) mean[i] -= sky; ready.mean = mean;
-  const pr = projector(cube.wcs), h = cube.header, ecl = retrograde(pr.toPix, Number(h.RA_OBJ), Number(h.DEC_OBJ)); Object.assign(ready, { ecl, pr });
+  for (const f of ready.frames) { const o = f * P; for (let i = 0; i < P; i++) { const v = cube.flux[o + i]; if (v === v) mean[i] += v; } used++; }
+  for (let i = 0; i < P; i++) mean[i] /= used; const lit = mean.filter((_, i) => !ready.blank[i]).sort(), sky = lit[Math.floor(lit.length / 10)]; for (let i = 0; i < P; i++) mean[i] = ready.blank[i] ? 0 : mean[i] - sky; ready.mean = mean; ready.glared = glare(mean, cube.nx, cube.ny, RULES.star);
+  const pr = projector(cube.wcs), h = cube.header, ecl = drift(pr.toPix, Number(h.RA_OBJ), Number(h.DEC_OBJ), ready.t0 + 2457000), [c1, c2, c3, c4] = cube.wcs.cd, scale = Math.sqrt(Math.abs(c1 * c4 - c2 * c3)) * 3600; Object.assign(ready, { ecl, pr, scale });
   let corr = 0; for (let f = 0; f < cube.n; f++) corr += cube.timecorr[f] / cube.n;
   // Barycentric TESS time to Universal Time at the spacecraft; dynamical time has run 69.184 s ahead of it since 2017.
   const utc = (t) => new Date((t + ready.t0 - corr + 2457000 - 69.184 / 86400 - 2440587.5) * 864e5).toISOString().slice(0, 19); ready.utc = utc;
@@ -63,10 +63,10 @@ async function shared(c, velocities, say) {
 const speeds = ({ within, min, max, step = 0.1 }) => velocityGrid({ min, max, step: (step * 25.5) / Math.max(5, ready.t[ready.n - 1] - ready.t[0]), towards: within < 180 ? ready.ecl.angle : null, within });
 
 function describe(c, p, step) {
-  const f = refine(c, p, step), rate = (Math.hypot(f.vx, f.vy) * ARCSEC_PER_PX) / 24, a = c.t[0], b = c.t[c.n - 1], eighths = slices(c, f, 8, f.mapScatter), half = halves(eighths), star = starOnPath(ready.mean, c.nx, c.ny, f, a, b);
+  const f = refine(c, p, step), a = c.t[0], b = c.t[c.n - 1], eighths = slices(c, f, 8, f.mapScatter), half = halves(eighths), clear = clearOf(c, f, ready.glared, f.mapScatter);
   const sky = (t) => ready.pr.toSky(f.x + f.vx * t, f.y + f.vy * t), [ra, dec] = sky(0), [ra1, dec1] = sky(-0.5), [ra2, dec2] = sky(0.5), k = Math.cos((dec * Math.PI) / 180), dra = ((((ra2 - ra1 + 540) % 360) - 180) * k), ddec = dec2 - dec1;
-  const s = { snr: f.snr, halves: half, speed: rate, star: star?.mag ?? null }, g = grade(s);
-  return { ...s, ...g, x: f.x, y: f.y, vx: f.vx, vy: f.vy, ra, dec, rate: [(dra * 3600) / 24, (ddec * 3600) / 24], towards: ((Math.atan2(dra, ddec) * 180) / Math.PI + 360) % 360, distance: distance(rate), slices: eighths, focus: focus(c, f), starAt: star?.at || null,
+  const sky2 = [(dra * 3600) / 24, (ddec * 3600) / 24], rate = Math.hypot(...sky2), s = { snr: f.snr, halves: half, speed: rate, clear }, g = grade(s);
+  return { ...s, ...g, x: f.x, y: f.y, vx: f.vx, vy: f.vy, ra, dec, rate: sky2, towards: ((Math.atan2(dra, ddec) * 180) / Math.PI + 360) % 360, distance: distance(rate), slices: eighths, focus: focus(c, f, ready.scale),
     stamp: Float32Array.from(f.map), track: [-1, -0.5, 0, 0.5, 1].map((q) => { const t = q < 0 ? -q * a : q * b, [A, D] = sky(t); return { at: ready.utc(t), ra: A, dec: D, x: f.x + f.vx * t, y: f.y + f.vy * t }; }) };
 }
 async function look(o) {
@@ -79,9 +79,11 @@ async function look(o) {
   const first = local(r, c.nx, c.ny)[0], star = first && first.snr > 25 ? describe(c, first, step) : null;
   // Paths that cross a bright object's track pick up its light and look like objects themselves. Blot it out and search again.
   if (star) { out.push(star); const rest = without(c, star); r = await sweep(rest, list, (tried, of) => postMessage({ tried, of, again: true })); add(rest, r); } else add(c, r);
+  // Something bright enough to be seen in single images had its brightest moments cut away as if they were cosmic rays, which can split it in two. Keep them and look again.
+  if (!o.bright && out.some((q) => q.grade !== 'doubtful' && plainlySeen(ready, q) > 0.15)) return look({ ...o, bright: true, found: true });
   const order = { strong: 0, possible: 1, doubtful: 2 }; out.sort((a, b) => order[a.grade] - order[b.grade] || b.snr - a.snr);
   const sorted = Float32Array.from(r.best).filter((v) => v > -1e9).sort();
-  postMessage({ found: { list: out.slice(0, 8), paths: list.length, usual: sorted[Math.floor(sorted.length * 0.99)], bright: !!o.bright } });
+  postMessage({ found: { list: out.slice(0, 8), paths: list.length, usual: sorted[Math.floor(sorted.length * 0.99)], bright: !!o.bright, switched: !!o.found } });
 }
 function local(r, nx, ny) {
   const { best, vx, vy } = r, list = [];
@@ -89,19 +91,23 @@ function local(r, nx, ny) {
   list.sort((a, b) => b.snr - a.snr); const out = []; for (const p of list) if (!out.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 5)) out.push(p); return out;
 }
 
-/** Plant made-up objects of known brightness in the real exposures and see which ones the search brings back. */
+/**
+ * Plant made-up objects of known brightness in the real exposures, search as the real search does, and see which ones it would have listed and how.
+ * o: { mags, slow, fast (arcsec per hour), search: the options of the search that was run }.
+ */
 async function trial(o) {
-  const P = cube.nx * cube.ny, span = ready.t[ready.n - 1] - ready.t[0], mid = ready.t0, out = []; let seed = 7; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
-  const fakes = []; for (let tries = 0; fakes.length < 6 && tries < 4000; tries++) {
-    const s = ((o.min2 + rnd() * (o.max2 - o.min2)) * 24) / ARCSEC_PER_PX, a = ((ready.ecl.angle + (rnd() * 2 - 1) * 10) * Math.PI) / 180, vx = s * Math.cos(a), vy = s * Math.sin(a), hx = Math.min((Math.abs(vx) * span) / 2 + 4, cube.nx / 2 - 3), hy = Math.min((Math.abs(vy) * span) / 2 + 4, cube.ny / 2 - 3), x0 = hx + rnd() * (cube.nx - 2 * hx), y0 = hy + rnd() * (cube.ny - 2 * hy);
+  const P = cube.nx * cube.ny, span = ready.t[ready.n - 1] - ready.t[0], mid = ready.t0, out = [], how = { ...HOW, ...(o.search.bright ? { window: 3, inner: 0, clip: 0 } : { clip: 5 }) }; let seed = 7; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
+  const fakes = []; for (let tries = 0; fakes.length < 6 && tries < 6000; tries++) {
+    const s = ((o.slow + rnd() * (o.fast - o.slow)) * 24) / ready.scale, a = ((ready.ecl.angle + (rnd() * 2 - 1) * 10) * Math.PI) / 180, vx = s * Math.cos(a), vy = s * Math.sin(a), hx = Math.min((Math.abs(vx) * span) / 2 + 4, cube.nx / 2 - 3), hy = Math.min((Math.abs(vy) * span) / 2 + 4, cube.ny / 2 - 3), x0 = hx + rnd() * (cube.nx - 2 * hx), y0 = hy + rnd() * (cube.ny - 2 * hy);
     if (!fakes.some((f) => Math.abs(f.y0 - y0) < 7 && Math.abs(f.x0 - x0) < 12)) fakes.push({ x0, y0, vx, vy });
   }
-  const list = speeds({ within: 20, min: Math.max(0.4, o.min2 - 0.5), max: o.max2 + 0.5 });
+  // Every direction would take minutes; the hidden objects all drift the likely way, so the likely paths are the same test.
+  const list = speeds({ within: 20, min: Math.max(0.4, o.slow - 0.5), max: o.fast + 0.5 }), step = (0.1 * 25.5) / Math.max(5, span);
   for (const mag of o.mags) {
     const flux = Float32Array.from(cube.flux), c0 = { ...cube, flux }; for (const f of fakes) plant(c0, { mag, t0: mid, ...f });
-    const c = clean(c0, { ...HOW, clip: 5, t0: mid }), r = await sweep(c, list, (tried, of) => postMessage({ tried: tried + out.length * of, of: of * o.mags.length }));
-    const snr = fakes.map((f) => { let top = -Infinity, at = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = (Math.round(f.y0) + j) * c.nx + Math.round(f.x0) + i; if (q >= 0 && q < P && r.best[q] > top) { top = r.best[q]; at = q; } } return Math.hypot(r.vx[at] - f.vx, r.vy[at] - f.vy) <= 0.2 ? top : 0; });
-    out.push({ mag, found: snr.filter((v) => v >= RULES.look).length, strong: snr.filter((v) => v >= RULES.strong).length, of: snr.length, snr: snr.sort((a, b) => a - b)[snr.length >> 1] });
+    const c = clean(c0, { ...how, t0: mid }), r = await sweep(c, list, (tried, of) => postMessage({ tried: tried + out.length * of, of: of * o.mags.length })), listed = local(r, c.nx, c.ny);
+    const seen = fakes.map((f) => { const p = listed.find((q) => Math.hypot(q.x - f.x0, q.y - f.y0) < 2.5 && Math.hypot(q.vx - f.vx, q.vy - f.vy) < 0.3); return p ? describe(c, p, step) : null; }), as = (g) => seen.filter((d) => d?.grade === g).length;
+    out.push({ mag, of: fakes.length, strong: as('strong'), possible: as('possible'), doubtful: as('doubtful'), snr: seen.map((d) => d?.snr || 0).sort((a, b) => a - b)[seen.length >> 1] });
   }
   postMessage({ tested: out });
 }

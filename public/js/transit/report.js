@@ -4,6 +4,7 @@ import { share } from './bls.js';
 export const GRADE = {
   signal: ['Repeating dip', 'It repeats, stands clear of the noise and passes every check made here.'],
   flagged: ['Repeating dip, probably not a planet', 'It repeats and stands clear of the noise, but at least one check points to something else.'],
+  few: ['Seen only once or twice', 'A clear dip, but too few of them to know how often it repeats.'],
   weak: ['Faint hint', 'It stands out a little. Noise does this often, so it is not something to report.'],
   none: ['Nothing convincing', 'The strongest pattern found looks no different from noise.'],
   leftover: ['Left over from another dip', 'Its period is tied to a stronger signal on this star.'],
@@ -18,8 +19,8 @@ export function match(sig, items = []) {
     .sort((a, b) => rank[a.kind] - rank[b.kind] || b.same - a.same);
 }
 
-/** Neighbours bright enough to cause the whole dip by themselves if they were eclipsed completely. */
-export const suspects = (depth, tmag, neighbours = []) => neighbours.filter((s) => s.sep < 63 && s.tmag < tmag + 2.5 * Math.log10((1 - depth) / depth));
+/** Neighbours bright enough to cause the whole dip by themselves if they were eclipsed completely. The list already holds only stars whose light can reach this one's pixels. */
+export const suspects = (depth, tmag, neighbours = []) => neighbours.filter((s) => (s.sep < 63 || s.tmag < tmag - 2) && s.tmag < tmag + 2.5 * Math.log10((1 - depth) / depth));
 
 /** What the companion would be like, if the dip is a planet crossing this star. */
 export function world(sig, star) {
@@ -30,27 +31,33 @@ export const size = (r) => (r < 1.6 ? 'about the size of the Earth' : r < 4 ? 'b
 
 /** Every check made, passed or not: { ok: true | false | null, text }. null means it could not be made or proves nothing. */
 export function checks(sig, star = {}) {
-  const has = (id) => sig.flags.find((f) => f.id === id), out = [], add = (ids, text) => { const f = ids.map(has).find(Boolean); out.push(f ? { ok: f.bad ? false : null, text: f.text } : { ok: true, text }); };
+  const has = (id) => sig.flags.find((f) => f.id === id), out = [], add = (ids, text) => { const f = ids.map(has).find(Boolean); out.push(f ? { ok: f.bad ? false : null, text: f.text } : { ok: true, text }); }, many = sig.transits >= 3;
   add(['single', 'two'], `${sig.transits} separate dips were seen.`);
-  if (sig.transits > 1) add(['oddeven'], 'Every other dip has the same depth, as it should for one planet.');
-  add(['secondary', 'secondary-small'], 'There is no second dip elsewhere in the orbit, so the companion does not shine by itself.');
-  add(['deep', 'big'], star.radius ? `The depth fits something ${size(sig.radius)}.` : 'The dip is no deeper than a planet could make. The size of this star is not known, so the size of the companion is not either.');
-  add(['oneevent'], 'No single dip carries the signal alone.');
+  if (many) {
+    add(['oddeven'], 'Every other dip has the same depth, as it should for one planet.');
+    add(['secondary', 'secondary-small'], 'No second dip was seen elsewhere in the orbit. Two stars circling each other often show one.');
+    add(['wave'], 'Between the dips the brightness stays level.');
+    add(['oneevent'], 'No single dip carries the signal alone.');
+  }
+  add(['deep', 'big', 'swollen'], star.radius ? `The depth fits something ${size(sig.radius)}.` : 'The dip is no deeper than a planet could make. The size of this star is not known, so the size of the companion is not either.');
   add(['dumps'], 'The dips do not line up with the spacecraft’s thruster firings.');
-  const f = has('offtarget'), used = sig.centroid || [];
-  out.push(f ? { ok: false, text: f.text } : used.length ? { ok: used.some((c) => c.err > 0 && c.arcsecErr < 15) ? true : null, text: used.some((c) => c.arcsecErr < 15) ? 'The star’s image stays put during the dips, so the light is lost close to this star.' : 'The dips are too shallow to tell whether this star or a neighbour is being eclipsed.' }
-    : { ok: null, text: star.tmag < 6.8 ? 'This star is too bright to test whether the dips come from a neighbour.' : 'These files do not record where the light came from, so a neighbour cannot be ruled out here. The mission’s own files can.' });
+  const f = has('offtarget'), src = sig.source;
+  out.push(f ? { ok: false, text: f.text } : src?.state === 'here' ? (src.within < 63 ? { ok: true, text: `The star’s image stays put during the dips, so the light is lost within about ${Math.ceil(src.within / 5) * 5}″ of this star. Anything closer than that cannot be told apart from it.` } : { ok: null, text: 'The dips are too shallow to tell whether this star or a neighbour is being eclipsed.' })
+    : src && !src.none ? { ok: null, text: 'The star’s image seems to shift during the dips, but not in the same way in every sector, so it is not clear whose light is lost.' }
+      : { ok: null, text: star.tmag < 6.8 ? 'This star is too bright to test whether the dips come from a neighbour.' : 'Whether the light is lost at this star or at a neighbour was not tested. This page can only do that with the mission’s own files.' });
   for (const id of ['orbit', 'shorter']) if (has(id)) out.push({ ok: null, text: has(id).text });
   return out;
 }
 
 /** The headline for one signal. */
 export function headline(sig, known = []) {
-  const d = `A dip repeats every ${sig.period.toFixed(sig.period < 10 ? 4 : 3)} days, ${share(sig.depth)} deep, seen ${sig.transits} ${sig.transits === 1 ? 'time' : 'times'}.`, k = known[0];
+  const deep = share(sig.depth), k = known[0], listed = k ? ` It fits something already catalogued: ${k.name}, ${k.status}${k.same ? '' : ` (this is ${k.relation})`}.` : '';
   if (sig.grade === 'none') return 'That is not proof that nothing is there: a small planet, or one that was not crossing during these weeks, would be missed.';
-  if (sig.grade === 'weak') return `${d} It is too faint to trust. Try other sectors of the same star before giving it any weight.`;
-  if (k) return `${d} It is already catalogued: ${k.name}, ${k.status}${k.same ? '' : ` (this is ${k.relation})`}.`;
-  if (sig.grade === 'flagged') return `${d} At least one check says this is not a planet of this star.`;
+  if (sig.grade === 'few') return sig.transits === 1 ? `One dip, ${deep} deep and ${(sig.duration * 24).toFixed(1)} hours long. With a single dip there is no telling how often it repeats. More sectors of this star may show another.` : `Two dips, ${deep} deep and ${sig.period.toFixed(3)} days apart. The true period is that, or a fraction of it if other dips fell into gaps.${listed}`;
+  const d = `A dip repeats every ${sig.period.toFixed(sig.period < 10 ? 4 : 3)} days, ${deep} deep, seen ${sig.transits} ${sig.transits === 1 ? 'time' : 'times'}.`;
+  if (sig.grade === 'weak') return `${d} It is too faint to trust by itself. Try other sectors of the same star before giving it any weight.${listed}`;
+  if (k) return `${d} It is already catalogued: ${k.name}, ${k.status}${k.same ? '' : ` (this is ${k.relation})`}.${sig.grade === 'flagged' && /^(confirmed planet|planet known)/.test(k.status) ? ' A check below objects, but follow-up observations settled it. Checks as simple as these are sometimes wrong.' : ''}`;
+  if (sig.grade === 'flagged') return `${d} At least one check says this is probably not a planet of this star.`;
   return `${d} Nothing here rules out a planet. That is not the same as being one: most signals like this turn out to be eclipsing binaries, often a fainter star sharing the same 21-arcsecond pixel.`;
 }
 
@@ -79,10 +86,13 @@ export function peaks(periods, power, want = 900) {
   return out.sort((a, b) => a[0] - b[0]);
 }
 
-/** Sectors observed one after another, with no more than a few days between them. Longer gaps make the search far slower. */
+/**
+ * Sectors observed one after another, with no more than a few days between them. Longer gaps make the search far slower.
+ * The projects keep the order they have in the list, which the server sorts by how far each can be trusted.
+ */
 export function runs(items, gap = 4) {
-  const out = [], by = new Map();
-  for (const x of [...items].sort((a, b) => a.start - b.start)) { const k = x.project, list = by.get(k) || by.set(k, []).get(k), last = list.at(-1); if (last && x.sector === last.at(-1).sector) { if (x.cadence < last.at(-1).cadence) last[last.length - 1] = x; continue; } if (last && x.start - last.at(-1).end < gap) last.push(x); else list.push([x]); }
+  const out = [], by = new Map(items.map((x) => [x.project, []]));
+  for (const x of [...items].sort((a, b) => a.start - b.start)) { const k = x.project, list = by.get(k), last = list.at(-1); if (last && x.sector === last.at(-1).sector) { if (x.cadence < last.at(-1).cadence) last[last.length - 1] = x; continue; } if (last && x.start - last.at(-1).end < gap) last.push(x); else list.push([x]); }
   for (const [project, list] of by) for (const files of list) out.push({ project, files, days: files.at(-1).end - files[0].start });
   return out;
 }

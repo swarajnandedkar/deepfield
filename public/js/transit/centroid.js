@@ -43,3 +43,20 @@ export function centroidShift(files, sig, { window = 0.75 } = {}) {
     return { sector: s.sector, usable: true, column: dx.shift, row: dy.shift, shift, err, sigma, arcsec: (shift / sig.depth) * PIXEL, arcsecErr: (err / sig.depth) * PIXEL, points: dx.n };
   });
 }
+
+/** How far the middle of the light sits from the star itself, at most, because neighbours shine into the same pixels. In arcseconds. */
+export function pulled(star) { let f = 0, d = 0; for (const n of star.neighbours || []) { const w = 10 ** (-0.4 * (n.tmag - star.tmag)); f += w; d += w * n.sep; } return d / (1 + f); }
+/**
+ * What the shifts say, taken over all sectors. The camera is turned between sectors, so directions cannot be compared, but distances can.
+ * Returns { state, within?, arcsec?, sectors }:
+ *   'here'  no sector shows a shift, so the light is lost within "within" arcseconds of the star
+ *   'away'  every sector shows one, all pointing about equally far away, and further than the neighbours' own light can explain
+ *   'open'  the sectors disagree, or show something that is no neighbour (a jump of seven pixels is the camera, not a star)
+ */
+export function sourceOf(list, star = {}) {
+  const use = list.filter((c) => c.usable && c.arcsecErr < 40), sectors = use.map((c) => c.sector); if (!use.length) return { state: 'open', none: true, sectors };
+  if (use.every((c) => c.sigma < 3 || c.arcsec + 2 * c.arcsecErr < 10.5)) return { state: 'here', within: Math.max(5, ...use.map((c) => c.arcsec + 3 * c.arcsecErr)), sectors };
+  const far = use.map((c) => c.arcsec), lo = Math.min(...far), hi = Math.max(...far), least = use.length > 1 ? 5 : 8;
+  if (use.every((c) => c.sigma >= least) && lo >= 10 && hi < 150 && hi < 2 * lo && lo > 1.5 * pulled(star) + 8) return { state: 'away', arcsec: far.reduce((a, b) => a + b, 0) / far.length, sectors };
+  return { state: 'open', sectors };
+}
