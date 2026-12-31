@@ -28,6 +28,9 @@ export const RADIO_STOPS = [
   R('millimetre', 'CDS/P/CO-Dame-2022', 'Carbon monoxide', '115 GHz', 'CfA 1.2 m telescopes'), R('millimetre', 'CDS/P/ACT-PLANCK/DR4DR6/f150', 'ACT', '150 GHz', 'Atacama Cosmology Telescope and Planck'),
 ];
 for (const s of STOPS) s.fits = RADIO_STOPS.some((x) => x.id === s.id && x.fits);
+// Planck's map describes itself wrongly: its finest tiles are 256 pixels wide, not 128 as it says, and the viewer paints them black. Told what the
+// map is like in advance, without that last step, the viewer shows it at every zoom. Saved copies stop there too (cap in lib/offline.mjs).
+STOPS.find((s) => s.id === 'CDS/P/PLANCK/R3/HFI/color').as = { url: 'https://alasky.cds.unistra.fr/PLANCK/R3/HFI_Color_353_545_857', maxOrder: 2, tileSize: 128, imgFormat: 'png', cooFrame: 'galactic' };
 export const RADIO_PLACES = [
   ['Cygnus A', 299.8682, 40.7339, 0.12, 'Brightest radio galaxy'], ['Hercules A', 252.7839, 4.9925, 0.15, 'Radio galaxy with giant jets'], ['Centaurus A', 201.365, -43.019, 9, 'Lobes twenty Moons long'], ['Fornax A', 50.6738, -37.2083, 1.3, 'Radio lobes around NGC 1316'], ['M 87', 187.7059, 12.3911, 0.35, 'Virgo A'], ['Cassiopeia A', 350.85, 58.815, 0.25, 'Young supernova remnant'], ['Crab Nebula', 83.6331, 22.0145, 0.3, 'Pulsar and remnant of 1054'],
   ['Galactic Centre', 266.4168, -29.0078, 1.6, 'Sagittarius A* and its arcs'], ['W 50', 287.956, 4.983, 2.6, 'Nebula blown by SS 433'], ['Vela remnant', 128.5, -45.83, 8, 'Supernova remnant'], ['3C 273', 187.2779, 2.0524, 0.1, 'First quasar identified'], ['Perseus A', 49.9507, 41.5117, 0.3, 'Heart of the Perseus Cluster'], ['NGC 6251', 248.1333, 82.5379, 1.2, 'Jet a million light-years long'], ['Orion Nebula', 83.8221, -5.3911, 1.2, 'Thermal radio source'],
@@ -43,4 +46,4 @@ export const useCopies = (on) => { copies = on; };
 /** Does this map show measured values, which need a scale, rather than a finished picture? */
 export const measured = (s) => Boolean(s?.fits) && !copies;
 /** Raw FITS tiles where the survey offers them, so bright sources are not clipped to white; the published picture otherwise. */
-export const layer = (A, s) => (copies ? `${location.origin}/_maps/${s.id}` : s.fits ? A.imageHiPS(s.id, { imgFormat: 'fits', colormap: 'inferno', stretch: 'asinh' }) : s.id);
+export const layer = (A, s) => (copies ? `${location.origin}/_maps/${s.id}` : s.fits ? A.imageHiPS(s.id, { imgFormat: 'fits', colormap: 'inferno', stretch: 'asinh' }) : s.as ? A.imageHiPS(s.as.url, { name: s.name, ...s.as }) : s.id);

@@ -3,7 +3,7 @@ import { h, fill, api, store, BANDS, swatch, n, day, expo, img, ext, failure, lo
 import { STOPS, PARTIAL, PLACES, RADIO_STOPS, RADIO_BANDS, RADIO_PLACES, layer, measured, useCopies } from './surveys.js';
 import { dossier } from './object.js';
 import { mount, lookup as labelled } from './tools.js';
-import { connection, heldAt, bestAt, workOffline } from './offline-boot.js';
+import { connection, heldAt, bestAt, covered, workOffline } from './offline-boot.js';
 import { separation } from './astro.js';
 import * as tags from './tags.js';
 
@@ -128,28 +128,31 @@ export async function show(root, params) {
   /** Places saved in full detail, to jump to; null when there are none, or when there is a connection. */
   const savedPlaces = () => { const all = off ? Object.values(off.maps).flatMap((x) => x.areas).filter((a) => a.radius < 180) : []; return all.length ? [...new Map(all.map((a) => [a.name, { name: a.name, ra: a.ra, dec: a.dec, fov: a.radius * 2, type: 'Saved place' }])).values()] : null; };
   /** From here on only saved copies are shown. want: the map that was asked for. */
-  function disconnect(now, want, t) {
-    const spectrum = Object.keys(BANDS);
+  async function disconnect(now, want, t) {
+    const spectrum = Object.keys(BANDS), asked = lookup(want), kind = asked && ({ metre: 'radio', decimetre: 'radio', centimetre: 'radio', millimetre: 'submm' }[asked.band] || asked.band);
+    const id = now.maps[want] ? want : (await bestAt(now.maps, t.ra, t.dec, kind))?.id; if (gone) return;
     off = { why: now.why, maps: now.maps, stops: Object.entries(now.maps).map(([id, x]) => ({ id, name: x.name, agency: x.agency, range: x.range, band: x.kind })).sort((a, b) => spectrum.indexOf(a.band) - spectrum.indexOf(b.band)) };
-    useCopies(true); const id = off.maps[want] ? want : bestAt(off.maps, t.ra, t.dec)?.id;
+    useCopies(true);
     st.survey = off.stops.find((x) => x.id === id) || { id: '', name: 'No saved maps', agency: '', range: '' };
     drawPlaces(); drawTuner();
   }
   const missing = (s) => say(`${s.name} is not saved in this browser, so it cannot be shown without a connection.${st.survey.id ? ` Showing ${st.survey.name} instead.` : ''}`);
-  let told = '';
+  let told = '', noting = 0;
   /** Say that this is a saved copy, and how much of it is saved at the place on screen. */
-  function note() {
-    if (!off) return;
+  async function note() {
+    if (!off) return; const mine = ++noting;
     const x = off.maps[st.survey.id], lead = off.why === 'switch' ? '“Work offline” is on. ' : 'No connection. ', [ra, dec] = al ? al.getRaDec() : [st.target?.ra ?? 0, st.target?.dec ?? 0], fov = al ? al.getFov()[0] : 1;
+    // A map can be saved and still have nothing here, because its telescope never looked. Its own coverage file says so.
+    const bare = Boolean(x) && await covered(st.survey.id, ra, dec, Math.min(90, fov / 2)) === false; if (gone || !off || mine !== noting) return;
+    const nearest = () => x.areas.filter((a) => a.radius < 180 && a.depth >= 0).sort((a, b) => separation(a, { ra, dec }) - separation(b, { ra, dec }))[0] || null;
     let text, go = null;
     if (!x) text = `${lead}No sky maps are saved in this browser, so the sky stays dark. Labels and your tags still work.`;
+    else if (bare) { text = `${lead}${x.name} is saved, but it does not cover this part of the sky, so there is nothing to show here.`; go = nearest(); }
     else {
       // The viewer asks for finer tiles as you zoom in; past what is saved it silently enlarges the coarse ones, so say so.
-      const got = heldAt(x, ra, dec), need = Math.min(x.order, Math.ceil(Math.log2((58.63 * stage.clientWidth) / (512 * fov)))), short = got.level === null || need > got.depth, edge = got.level === 'area' && fov / 2 > got.area.radius && need > (x.overview?.depth ?? -1),
-        // On maps with tiles smaller than 512 pixels the viewer does not enlarge the coarse tiles that far.
-        seen = x.overview && !(x.width < 512 && need > Math.max(2, x.overview.depth));
-      text = `${lead}This is your saved copy of ${x.name}, from ${day(got.area?.at || x.overview?.at || x.areas[0]?.at)}.${!short ? (edge ? (seen ? ' Around the saved place you see the overview.' : ' Around the saved place nothing is saved.') : '') : got.level === 'area' ? ' You have zoomed in past the detail that was saved.' : got.level === 'overview' ? ` Only the overview is saved here.${seen ? '' : ' Zoom out to see it.'}` : ' This part of the sky is not saved.'}`;
-      if (short && got.level !== 'area') go = x.areas.filter((a) => a.radius < 180 && a.depth >= 0).sort((a, b) => separation(a, { ra, dec }) - separation(b, { ra, dec }))[0] || null;
+      const got = heldAt(x, ra, dec), need = Math.min(x.order, Math.ceil(Math.log2((58.63 * stage.clientWidth) / (512 * fov)))), short = got.level === null || need > got.depth, edge = got.level === 'area' && fov / 2 > got.area.radius && need > (x.overview?.depth ?? -1), whole = x.overview?.depth >= 0;
+      text = `${lead}This is your saved copy of ${x.name}, from ${day(got.area?.at || x.overview?.at || x.areas[0]?.at)}.${!short ? (edge ? (whole ? ' Around the saved place you see the overview.' : ' Around the saved place nothing is saved.') : '') : got.level === 'area' ? ' You have zoomed in past the detail that was saved.' : got.level === 'overview' ? (whole ? ' Only the overview is saved here.' : ' Only part of the overview is saved.') : ' This part of the sky is not saved.'}`;
+      if (short && got.level !== 'area') go = nearest();
     }
     if (told === text + go?.name) return; told = text + go?.name;   // screen readers should hear it once, not at every move
     fill(copy, h('span', null, text), go && h('button', { onclick: () => aim({ name: go.name, ra: go.ra, dec: go.dec, fov: go.radius * 2, type: 'Saved place' }) }, `Go to ${go.name}`),
@@ -160,7 +163,7 @@ export async function show(root, params) {
   /** The connection went while the page was open. */
   async function useSaved() {
     const now = await connection(); if (gone || !now.offline) return fill(copy);
-    disconnect(now, st.survey.id, st.target || PLACES[0]); fill(hint);
+    await disconnect(now, st.survey.id, st.target || PLACES[0]); if (gone) return; fill(hint);
     if (al && st.survey.id) { al.setBaseImageLayer(layer(A, st.survey)); tools?.based(st.survey); }
     note(); if (st.mode === 'here' || st.mode === 'by') draw();
   }
@@ -334,14 +337,14 @@ export async function show(root, params) {
       const net = await Promise.race([now, new Promise((ok) => { setTimeout(ok, 1200, null); })]);
       if (gone) return;
       const ra = Number(params.get('ra')), dec = Number(params.get('dec'));
-      if (net?.offline) disconnect(net, params.get('s') || st.survey.id, params.has('ra') && Number.isFinite(ra) && Number.isFinite(dec) ? { ra, dec } : PLACES[0]);
+      if (net?.offline) { await disconnect(net, params.get('s') || st.survey.id, params.has('ra') && Number.isFinite(ra) && Number.isFinite(dec) ? { ra, dec } : PLACES[0]); if (gone) return; }
       else { useCopies(false); if (!net) now.then((x) => { if (!gone && x.offline) useSaved(); }); }
       al = A.aladin('#atlas', { survey: off ? layer(A, st.survey) : params.get('s') || st.survey.id, log: false, fov: 2.6, target: '10.6847 41.2688', cooFrame: 'ICRSd', showReticle: false, showLayersControl: false, showGotoControl: false, showFrame: false, showFullscreenControl: false, showCooLocation: false, showFov: false, showProjectionControl: false, showZoomControl: false, showStatusBar: false, showContextMenu: false, showSettingsControl: false, showShareControl: false, showSimbadPointerControl: false, showColorPickerControl: false, backgroundColor: '#000' });
       outlines = A.graphicOverlay({ color: '#ff5a47', lineWidth: 2 }); spot = A.graphicOverlay({ color: '#f3eee3', lineWidth: 1 }); al.addOverlay(spot); al.addOverlay(outlines);
       tools = mount({ A, al, say, only: () => off?.stops || null, blank: (m) => { if (hint.textContent || st.survey.id !== m.id) return; const dec = al.getRaDec()[1], other = ['RACS mid', 'NVSS', 'TGSS'].map((x) => RADIO_STOPS.find((y) => y.name === x)).find((x) => x.id !== m.id && dec >= x.dec[0] && dec <= x.dec[1]); fill(hint, h('span', null, `${m.name} has not mapped this part of the sky. `), other && h('button', { onclick: () => tune(other) }, `Use ${other.name}, ${other.freq}`)); } });
       stage.parentNode.querySelector('.dock').append(tools.panel, tools.readout); drawTuner();
       // When the address names another map than the last one used, apply() switches to it in a moment; loading the old one first would be wasted.
-      if (off || !params.get('s') || params.get('s') === st.survey.id) { if (measured(st.survey)) al.setBaseImageLayer(layer(A, st.survey)); if (st.survey.id) tools.based(st.survey); }
+      if (off || !params.get('s') || params.get('s') === st.survey.id) { if (measured(st.survey) || st.survey.as) al.setBaseImageLayer(layer(A, st.survey)); if (st.survey.id) tools.based(st.survey); }
       al.on('positionChanged', moved); al.on('zoomChanged', moved); note();
       al.on('click', async (o) => {
         if (!o || o.isDragging || !Number.isFinite(o.ra)) return;

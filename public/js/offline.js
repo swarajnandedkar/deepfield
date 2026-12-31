@@ -3,7 +3,7 @@
 import { h, fill, api, store, n, day, BANDS, swatch, failure, loading } from './dom.js';
 import { STOPS, RADIO_STOPS, PLACES, RADIO_PLACES } from './surveys.js';
 import { tilesFor, tilesUnder, tileIn, tileCount, tilePath } from './healpix.js';
-import { possible, manifest, change, workOffline, connection } from './offline-boot.js';
+import { works, manifest, change, workOffline, connection } from './offline-boot.js';
 
 const MAP = 'deepfield-map-v1:', REGISTRY = 'https://alasky.cds.unistra.fr/MocServer/query';
 const EXT = { jpeg: 'jpg', png: 'png', webp: 'webp' }, TYPE = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', fits: 'image/fits' };
@@ -39,6 +39,8 @@ export function needed(map, file) {
   const [, o, p] = file.match(/^Norder(\d+)\/Dir\d+\/Npix(\d+)\./) || []; if (!o) return false;
   return Boolean(map.overview && +o <= map.overview.want) || map.areas.some((a) => +o <= a.want && tileIn(+p, a.ra, a.dec, a.radius, +o, map.frame));
 }
+/** What the held files add up to for one part of a saved map: its overview ('overview') or one of its places. files: [path, bytes]. */
+export function weigh(map, part, files) { const only = { ...map, overview: part === 'overview' ? map.overview : null, areas: part === 'overview' ? [] : [part] }; return files.reduce((a, [f, size]) => a + (f.startsWith('Norder') && needed(only, f) ? size : 0), 0); }
 export const megabytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e7 ? `${Math.round(b / 1e6)} MB` : b >= 1e5 ? `${(b / 1e6).toFixed(1)} MB` : b > 0 ? 'under 0.1 MB' : '0 MB');
 export const sharpness = (short) => (short <= 0 ? 'finest detail' : short === 1 ? 'half the finest sharpness' : short === 2 ? 'a quarter of the finest sharpness' : `1/${2 ** short} of the finest sharpness`);
 
@@ -53,15 +55,25 @@ async function lane(url, job) {
 /** fresh: ask the archive itself, past any older copy held by the browser or the worker. */
 async function load(url, signal, { wait = 30000, fresh = false } = {}) {
   const c = new AbortController(), stop = () => c.abort(), bell = setTimeout(stop, wait); signal.addEventListener('abort', stop, { once: true });
-  try { signal.throwIfAborted(); const r = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: fresh ? 'reload' : 'default', signal: c.signal }); return { ok: r.ok, status: r.status, type: r.headers.get('content-type'), body: r.ok ? await r.blob() : null }; } finally { clearTimeout(bell); signal.removeEventListener('abort', stop); }
+  try {
+    signal.throwIfAborted(); const r = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: fresh ? 'reload' : 'default', signal: c.signal });
+    // The worker answers for a tile it could not fetch as if the map had none there, which is what the viewer needs. Here it means that the connection is gone.
+    if (r.headers.get('x-deepfield-offline')) throw new TypeError('no connection');
+    return { ok: r.ok, status: r.status, type: r.headers.get('content-type'), body: r.ok ? await r.blob() : null };
+  } finally { clearTimeout(bell); signal.removeEventListener('abort', stop); }
 }
+/** Wait, or less if the person cancels. */
+const pause = (ms, signal) => new Promise((ok) => { const done = () => { clearTimeout(bell); signal.removeEventListener('abort', done); ok(); }, bell = setTimeout(done, ms); signal.addEventListener('abort', done, { once: true }); });
 // The first bytes of each kind of file. A server closed for maintenance can answer every address with "200 OK" and a web page, which must not be stored as a picture.
 const MAGIC = { png: [0x89, 0x50, 0x4e, 0x47], jpg: [0xff, 0xd8, 0xff], webp: [0x52, 0x49, 0x46, 0x46], fits: [0x53, 0x49, 0x4d, 0x50, 0x4c, 0x45] };
 export async function genuine(body, ext) { const want = MAGIC[ext], got = new Uint8Array(await body.slice(0, 8).arrayBuffer()); return Boolean(want) && want.every((b, i) => got[i] === b); }
 class Trouble extends Error { constructor(state, message) { super(message); this.state = state; } }
 
-/** What the archive says about a map: its servers, how deep it goes and which picture format it has. */
-async function describe(id, signal) {
+/**
+ * What the archive says about a map: its servers, how deep it goes and which picture format it has. cap: go no deeper than this order,
+ * and say so in the saved description, so that the viewer does not ask for more.
+ */
+async function describe(id, signal, cap = Infinity) {
   let list; try { list = JSON.parse(await (await load(`${REGISTRY}?${new URLSearchParams({ get: 'record', fmt: 'json', ID: id })}`, signal)).body.text()); } catch (e) { signal.throwIfAborted(); throw new Trouble('silent', 'The registry of sky maps did not answer.'); }
   const rec = list.find((x) => x.ID === id); if (!rec) throw new Trouble('silent', 'The registry of sky maps no longer lists this one.');
   const bases = [rec.hips_service_url]; for (let i = 1; rec[`hips_service_url_${i}`]; i++) bases.push(rec[`hips_service_url_${i}`]);
@@ -72,60 +84,77 @@ async function describe(id, signal) {
     const read = (k) => text.match(new RegExp(`^\\s*${k}\\s*=\\s*(.*?)\\s*$`, 'm'))?.[1] ?? [].concat(rec[k] ?? '')[0], formats = read('hips_tile_format').split(/\s+/);
     // The viewer takes webp if a map has it, then png, then jpeg. Save the one it will ask for.
     const format = ['webp', 'png', 'jpeg'].find((f) => formats.includes(f)); if (!format) throw new Trouble('silent', 'This map has no picture version to save.');
-    return { base, bases: all, props, record: new Blob([JSON.stringify([rec])], { type: 'application/json' }), ext: EXT[format], order: +read('hips_order'), min: +(read('hips_order_min') || 0), frame: read('hips_frame') || 'equatorial', width: +read('hips_tile_width') || 512, release: read('hips_release_date') || null };
+    const order = Math.min(cap, +read('hips_order'));
+    if (order < +read('hips_order')) { props = new Blob([text.replace(/^(\s*hips_order\s*=).*$/m, `$1 ${order}`)]); rec.hips_order = String(order); }
+    return { base, bases: all, props, record: new Blob([JSON.stringify([rec])], { type: 'application/json' }), ext: EXT[format], order, min: +(read('hips_order_min') || 0), frame: read('hips_frame') || 'equatorial', width: +read('hips_tile_width') || 512, release: read('hips_release_date') || null };
   }
   throw new Trouble('silent', 'Its server did not answer.');
 }
 
+// While a map is being saved, in any tab, nobody may remove parts of it or count it: both would work from a list that is about to change.
+const LOCK = 'deepfield-save:', holding = (id, mode, job) => (navigator.locks ? navigator.locks.request(LOCK + id, mode === 'alone' ? { ifAvailable: true } : { mode }, (l) => (l ? job() : false)) : job());
+/** Maps being saved right now, in this tab or another one. */
+export const saving = async () => new Set(((await navigator.locks?.query())?.held || []).filter((l) => l.name.startsWith(LOCK)).map((l) => l.name.slice(LOCK.length)));
+
 /**
  * Save one map: the whole sky at low detail, one place in full detail, or both.
- * want: { overview, low (the order the overview goes down to), area: { name, ra, dec, radius, detail } | null, label }. ctl: { signal, gate(), progress(done, total, bytes) }.
+ * want: { overview, low (the order the overview goes down to), cap (the finest order to save, if not the map's own), area: { name, ra, dec, radius, detail } | null, label }.
+ * ctl: { signal, gate(), progress(done, total, bytes) }.
  * Resolves with { state, message }: 'saved', 'part', 'none' (the map has no data there), 'silent' (no answer), 'full' (no room), 'stopped'.
  */
-export async function saveMap(id, want, ctl) {
-  const { signal } = ctl, root = `/_maps/${id}/`, d = await describe(id, signal), cache = await caches.open(MAP + id);
+export const saveMap = (id, want, ctl) => holding(id, 'shared', () => save(id, want, ctl));
+async function save(id, want, ctl) {
+  const { signal } = ctl, root = `/_maps/${id}/`, d = await describe(id, signal, want.cap), cache = await caches.open(MAP + id);
   // Stored copies carry only these headers: no Vary and no cookies from the archive, and a length that can be added up without reading the file.
   const put = (file, body, type) => cache.put(root + file, new Response(body, { headers: { 'content-type': type || 'application/octet-stream', 'content-length': String(body.size), 'x-deepfield-release': d.release || '' } }));
-  const have = new Map(), keys = await cache.keys(), old = await cache.matchAll();
-  // Files from an older version of the map do not count as held, so they are fetched again.
-  keys.forEach((k, i) => { if ((old[i].headers.get('x-deepfield-release') || '') === (d.release || '')) have.set(decodeURIComponent(new URL(k.url).pathname).slice(root.length), +old[i].headers.get('content-length') || 0); });
-  const entry = (await manifest()).maps[id], fresh = Boolean(entry) && entry.release !== d.release, before = (want.area && entry?.areas.find((a) => same(a, want.area))) || null;
-  // Asking for less detail than is already saved here must not throw the finer tiles away.
-  const top = want.area ? Math.min(d.order, Math.max(d.min, d.order - (want.area.detail || 0), before && !before.partial ? before.want : 0)) : -1, low = Math.max(entry?.overview?.want ?? 0, want.low ?? 1), area = want.area && { name: want.area.name, ra: want.area.ra, dec: want.area.dec, radius: want.area.radius, depth: before?.depth ?? -1, want: top, asked: top, bytes: before?.bytes || 0, at: new Date().toISOString(), partial: true };
+  let fresh, before, top, low, area;
   // List the map before its first file arrives, so that whatever is stored can be seen and removed even if the tab closes half-way.
   await change((m) => {
+    const entry = m.maps[id]; fresh = Boolean(entry) && entry.release !== d.release; before = (want.area && entry?.areas.find((a) => same(a, want.area))) || null;
+    // Asking for less detail than is already saved here must not throw the finer tiles away.
+    top = want.area ? Math.min(d.order, Math.max(d.min, d.order - (want.area.detail || 0), before && !before.partial ? before.want : 0)) : -1; low = Math.max(entry?.overview?.want ?? 0, Math.min(d.order, want.low ?? 1));
+    area = want.area && { name: want.area.name, ra: want.area.ra, dec: want.area.dec, radius: want.area.radius, depth: before?.depth ?? -1, want: top, asked: top, bytes: before?.bytes || 0, at: new Date().toISOString(), partial: true };
     const x = m.maps[id] ||= { overview: null, areas: [], files: 0, bytes: 0 }; Object.assign(x, want.label, { frame: d.frame, width: d.width, order: d.order, min: d.min, bases: d.bases, ext: d.ext, release: d.release });
     // The archive has replaced this map: what else is saved of it is now out of date, and is offered for finishing.
     if (fresh) { for (const a of x.areas) a.partial = true; if (x.overview) x.overview.partial = true; if (before) before.partial = true; }
     if (want.overview && !x.overview) x.overview = { depth: -1, want: low, at: new Date().toISOString(), partial: true, bytes: 0 };
     if (area) { x.areas = x.areas.filter((a) => !same(a, area)); x.areas.push(area); }
   });
-  let done = 0, fetched = 0, failed = 0, stored = 0, total = 1 + (want.overview ? 1 + 4 * (4 ** (low + 1) - 4 ** Math.min(d.min, low + 1)) : 0) + (area ? Array.from({ length: top - d.min + 1 }, (_, i) => tileCount(area.radius, d.min + i)).reduce((a, b) => (a + b > MOST.files ? a : a + b), 0) : 0), full = false, dead = false;
+  // Looked up only now that the map is listed, so that nothing counted here can still be removed. Files from an older version of the map do not
+  // count as held, so they are fetched again.
+  const have = new Map(), keys = await cache.keys(), old = await cache.matchAll();
+  keys.forEach((k, i) => { if ((old[i].headers.get('x-deepfield-release') || '') === (d.release || '')) have.set(decodeURIComponent(new URL(k.url).pathname).slice(root.length), +old[i].headers.get('content-length') || 0); });
+  let done = 0, fetched = 0, failed = 0, quiet = 0, hung = 0, stored = 0, tiles = 0, total = 1 + (want.overview ? 1 + 4 * (4 ** (low + 1) - 4 ** Math.min(d.min, low + 1)) : 0) + (area ? Array.from({ length: top - d.min + 1 }, (_, i) => tileCount(area.radius, d.min + i)).reduce((a, b) => (a + b > MOST.files ? a : a + b), 0) : 0), full = false, dead = false;
   const spare = d.bases.filter((b) => b !== d.base)[0] || d.base;
-  /** Fetch and store one file unless it is held. Returns its size, 0 if the archive has no such file, or null if it could not be had. */
+  /**
+   * Fetch and store one file unless it is held. Returns its size, 0 if the archive says it has no such file, or null if it could not be had.
+   * Three tries spread over about four seconds, so that a connection that drops for a moment costs nothing. When eight files in a row could
+   * not be had, or eight tries in a row ran out of time, the rest are not tried: the archive or the connection is gone.
+   */
   async function file(f) {
-    let size = have.get(f) ?? null;
-    for (let go = 0; size === null && go < 2 && !full && !dead; go++) try {
-      const base = go ? spare : d.base, r = await lane(base, async () => { await ctl.gate(); return full || dead ? null : load(`${base}/${f}`, signal, { fresh }); }), ext = f.split('.').pop();
-      if (!r) break;
-      if (r.status === 404) size = 0;
-      else if (r.ok && await genuine(r.body, ext)) { await put(f, r.body, r.type || TYPE[ext]); size = r.body.size; have.set(f, size); fetched += size; stored++; }
-    } catch (e) { signal.throwIfAborted(); if (e.name === 'QuotaExceededError') full = true; else if (!go) await new Promise((ok) => { setTimeout(ok, 800); }); }
-    if (size === null) { failed++; if (!full && !stored && failed >= 8) dead = true; }
+    let size = have.get(f) ?? null; const held = size !== null;
+    for (let go = 0; size === null && go < 3 && !full && !dead; go++) try {
+      if (go) { await pause([0, 800, 3000][go], signal); signal.throwIfAborted(); }
+      const base = go === 1 ? spare : d.base, r = await lane(base, async () => { await ctl.gate(); return full || dead ? null : load(`${base}/${f}`, signal, { fresh }); }), ext = f.split('.').pop();
+      if (!r) break; hung = 0;
+      if (r.status === 404) size = base === d.base ? 0 : null;   // a mirror may lack files that the archive has
+      else if (r.ok && await genuine(r.body, ext)) { await put(f, r.body, r.type || TYPE[ext]); size = r.body.size; have.set(f, size); fetched += size; stored++; if (f.startsWith('Norder')) tiles++; }
+    } catch (e) { signal.throwIfAborted(); if (e.name === 'QuotaExceededError') full = true; else if (e.name === 'AbortError') { go = Math.max(1, go); if (++hung >= 8) dead = true; } }   // half a minute without an answer: one more try is enough
+    if (size === null) { failed++; if (!full && ++quiet >= 8) dead = true; } else if (!held) quiet = 0;
     done++; ctl.progress(Math.min(done, total), total, fetched); return size;
   }
   /** One layer of tiles. Returns the ones the archive has. */
   async function layerOf(o, pixels) {
     // Wait for every download to end, also after a failure, so that nothing is still being stored when the list is written.
     const got = await Promise.allSettled(pixels.map((p) => file(tilePath(o, p, d.ext)))); signal.throwIfAborted();
-    if (dead) throw new Trouble('silent', 'Its server stopped answering.');
+    if (dead && !tiles) throw new Trouble('silent', 'Its server stopped answering, or the connection was lost.');
     return { there: pixels.filter((_, i) => got[i].value), bytes: got.reduce((a, x) => a + (x.value || 0), 0) };
   }
-  let wideBytes = 0, wideDone = false, none = false, short = false, stopped = null;
+  let wideBytes = 0, wideDone = false, none = false, short = false, stopped = null, preview = null;
   try {
     await put('properties', d.props, 'text/plain'); await put('record.json', d.record, 'application/json'); await file('Moc.fits');
     if (want.overview) {
-      const missed = failed, preview = file(`Norder3/Allsky.${d.ext}`); preview.catch(() => { /* reported below, when it is waited for */ });   // several megabytes, so do not hold up the rest
+      const missed = failed; preview = file(`Norder3/Allsky.${d.ext}`); preview.catch(() => { /* reported below, when it is waited for */ });   // several megabytes, so do not hold up the rest
       for (let o = d.min; o <= low; o++) wideBytes += (await layerOf(o, tilesFor(0, 0, WHOLE, o))).bytes;
       wideBytes += await preview || 0;
       wideDone = failed === missed && !full;
@@ -144,56 +173,68 @@ export async function saveMap(id, want, ctl) {
       }
     }
   } catch (e) { stopped = e.state ? e : e.name === 'QuotaExceededError' ? (full = true, null) : signal.aborted ? new Trouble('stopped', 'What had arrived is kept.') : e; }
+  await preview?.catch(() => { /* dealt with above */ });   // nothing may still be arriving when the list is written
   const whole = !stopped && !full, some = [...have].some(([f, size]) => size && f.startsWith('Norder'));   // did any picture arrive, now or before?
+  // Whatever happened, a later save must never cost anyone what an earlier one had stored.
+  const keep = before?.depth >= 0 && (none || area.depth < before.depth); let gone = false;
   await change(async (m) => {
-    const x = m.maps[id]; if (!x) return;
-    if (want.overview && x.overview && (wideDone || x.overview.partial)) x.overview = { depth: wideDone ? low : -1, want: low, at: new Date().toISOString(), bytes: wideBytes, ...(wideDone ? {} : { partial: true }) };
-    if (!some) x.overview = null;
-    if (area) { x.areas = x.areas.filter((a) => !same(a, area)); if (whole && area.depth === area.want) delete area.partial;
-      // A second save that failed early must not cost anyone what the first one had stored.
-      if (before && !none && area.depth < before.depth) x.areas.push(before); else if (!none && some) x.areas.push(area); }
+    const x = m.maps[id]; if (!x) { gone = true; await caches.delete(MAP + id); return; }
+    if (want.overview && x.overview && (wideDone || x.overview.partial)) x.overview = { depth: wideDone ? low : x.overview.depth, want: low, at: new Date().toISOString(), bytes: wideBytes, ...(wideDone ? {} : { partial: true }) };
+    if (!some && !(x.overview?.depth >= 0)) x.overview = null;
+    if (area) { x.areas = x.areas.filter((a) => !same(a, area)); if (whole && area.depth === area.want) delete area.partial; if (keep) x.areas.push(before); else if (!none && some) x.areas.push(area); }
     await tidy(m, id);
   });
   if (stopped && !stopped.state) throw stopped;
+  if (gone) return { state: 'stopped', message: 'This map was removed while it was being saved.', bytes: 0 };
   if (stopped) return { state: stopped.state, message: stopped.state === 'stopped' && !some ? 'Nothing had arrived yet.' : stopped.message, bytes: fetched };
   if (full) return { state: 'full', message: `${n(stored)} files were saved before the browser ran out of room.`, bytes: fetched };
-  if (failed) return { state: 'part', message: `${n(failed)} of ${n(done)} files did not arrive.`, bytes: fetched };
-  if (none) return { state: 'none', message: want.overview ? 'This map has nothing at this place. Its overview is saved.' : 'This map has nothing at this place, so nothing was saved.', bytes: fetched };
+  if (failed) return { state: 'part', message: `${n(failed)} of ${n(done)} files did not arrive${dead ? ', because its server stopped answering or the connection was lost' : ''}.${none ? '' : ' What did is kept.'}`, bytes: fetched };
+  if (none) return { state: 'none', message: keep ? 'The archive now says that this map has nothing here. The copy saved earlier is kept.' : want.overview ? 'This map has nothing at this place. Its overview is saved.' : 'This map has nothing at this place, so nothing was saved.', bytes: fetched };
   const left = area ? d.order - area.depth : 0;
   return { state: 'saved', message: `${stored ? `${megabytes(fetched)} in ${n(stored)} files` : 'Everything was already here'}${short || left ? `, at ${sharpness(left)}` : ''}.`, bytes: fetched };
 }
 /** Delete files that nothing in the list needs, count what is left, and drop the map if that is nothing. */
 async function tidy(m, id) {
-  const x = m.maps[id], cache = await caches.open(MAP + id), root = `/_maps/${id}/`, empty = !x.overview && !x.areas.length; let files = 0, bytes = 0;
+  const x = m.maps[id], cache = await caches.open(MAP + id), root = `/_maps/${id}/`, empty = !x.overview && !x.areas.length, files = [];
   const keys = await cache.keys(), all = await cache.matchAll();
   // Each file is deleted by itself: a cache deleted in one go can hold on to its space until the page is reloaded.
-  for (let i = 0; i < keys.length; i++) if (empty || !needed(x, decodeURIComponent(new URL(keys[i].url).pathname).slice(root.length))) await cache.delete(keys[i]); else { files++; bytes += +all[i].headers.get('content-length') || 0; }
-  Object.assign(x, { files, bytes }); if (empty) { delete m.maps[id]; await caches.delete(MAP + id); }
+  for (let i = 0; i < keys.length; i++) { const f = decodeURIComponent(new URL(keys[i].url).pathname).slice(root.length); if (empty || !needed(x, f)) await cache.delete(keys[i]); else files.push([f, +all[i].headers.get('content-length') || 0]); }
+  Object.assign(x, { files: files.length, bytes: files.reduce((a, [, size]) => a + size, 0) }); if (empty) { delete m.maps[id]; await caches.delete(MAP + id); }
+  if (x.overview?.partial) x.overview.bytes = weigh(x, 'overview', files); for (const a of x.areas) if (a.partial) a.bytes = weigh(x, a, files);
 }
-/** Remove a map (part = null), its overview ('overview'), or one of its places. Works without a connection. */
-export const forget = (id, part = null) => change(async (m) => { const x = m.maps[id]; if (!x) return; if (part === null || part === 'overview') x.overview = null; if (part === null) x.areas = []; else if (part !== 'overview') x.areas = x.areas.filter((a) => !same(a, part)); await tidy(m, id); });
+/** Remove a map (part = null), its overview ('overview'), or one of its places. Works without a connection. Resolves with false when the map is being saved just now. */
+export const forget = (id, part = null) => holding(id, 'alone', () => change(async (m) => { const x = m.maps[id]; if (!x) return true; if (part === null || part === 'overview') x.overview = null; if (part === null) x.areas = []; else if (part !== 'overview') x.areas = x.areas.filter((a) => !same(a, part)); await tidy(m, id); return true; }));
+/** A save that was cut short, because its tab was closed, could not write down what it had stored. Count that now. */
+export async function recount() {
+  const cut = Object.entries((await manifest()).maps).filter(([, x]) => x.overview?.partial || x.areas.some((a) => a.partial));
+  for (const [id] of cut) await holding(id, 'alone', () => change((m) => m.maps[id] && tidy(m, id)));
+}
 
 // ---------- The page ----------
 const KINDS = [['radio', 'Radio'], ['submm', 'Microwave and millimetre'], ['infrared', 'Infrared'], ['uv', 'Ultraviolet'], ['xray', 'X-ray'], ['gamma', 'Gamma ray']];
 const WIDTHS = [[0.25, 'Half a degree (one full Moon)'], [0.5, '1 degree'], [1, '2 degrees'], [2.5, '5 degrees'], [5, '10 degrees'], [WHOLE, 'The whole sky']];
 const DETAIL = [[0, 'Finest'], [1, 'Half as sharp, about a quarter of the size'], [2, 'A quarter as sharp, smaller still']];
 const at = (p) => `${p.ra.toFixed(3)}°, ${p.dec < 0 ? '−' : '+'}${Math.abs(p.dec).toFixed(3)}°`;
+const plain = (e) => `${String(e.message).replace(/\.+$/, '')}.`;   // an error's own words, as one sentence
 const wide = (a) => (a.radius >= WHOLE ? 'the whole sky' : `${+(a.radius * 2).toFixed(2)}° wide`);
 /** The app's own name for a map, with the radio list first because its names are the more exact ones. */
 const named = (id) => { const s = [...RADIO_STOPS, ...STOPS].find((x) => x.id === id); return { name: s?.name || id.split('/').slice(1).join(' '), agency: s?.agency || '', range: s?.range || '' }; };
 
 export async function show(root, params) {
-  let gone = false, maps = null, saved = { offline: false, maps: {} }, here = null, coverCtl = null, coverNote = '', net = null, run = null, room = null;
+  let gone = false, maps = null, saved = { offline: false, maps: {} }, here = null, coverCtl = null, coverNote = '', net = null, run = null, room = null, elsewhere = new Set(), look = 0;   // elsewhere: maps that another tab is saving
   const st = { place: null, radius: 0.5, detail: 0, overview: true, picked: new Set(), asked: null };   // asked: the map named in the address
   const page = h('section', { class: 'page offline' }), top = h('div', { class: 'offtop' }), form = h('div', { class: 'out' }), work = h('div', { class: 'out offwork', role: 'group', 'aria-label': 'Progress' }), list = h('div', { class: 'out' });
   root.append(page);
   fill(page, h('h1', null, 'Offline'), h('p', { class: 'lede' }, 'Save sky maps in this browser, then look around the sky without a connection. Radio, microwave, infrared, ultraviolet, X-ray and gamma-ray maps can be saved. Visible-light surveys are not offered, because their pictures are too large to keep in a browser.'));
-  if (!possible()) { page.append(h('p', { class: 'note' }, 'This browser cannot save maps here. Browsers allow it only on an https address, or on the computer that runs Deepfield, opened as http://localhost. Private windows may refuse as well.')); return {}; }
+  const able = await works(); if (!able) { page.append(h('p', { class: 'note' }, 'This browser cannot save maps here. Browsers allow it only on an https address, or on the computer that runs Deepfield, opened as http://localhost. Private windows and strict privacy settings may refuse as well.')); return {}; }
   page.append(top, h('div', { class: 'offgrid' }, h('section', { class: 'out', 'aria-labelledby': 'offs' }, h('h2', { id: 'offs' }, 'Save maps of a place'), form, work), h('section', { class: 'out', 'aria-labelledby': 'offl' }, h('h2', { id: 'offl' }, 'Saved in this browser'), list)));
   fill(form, loading('Fetching the list of maps…')); fill(list, loading('Looking at what is saved…'));
 
   const known = (id) => maps?.find((x) => x.id === id), entry = (id) => saved.maps[id] || null;
-  async function refresh() { saved = await manifest(); sums.clear(); room = await navigator.storage?.estimate?.().catch(() => null) || null; if (room) room.safe = await navigator.storage.persisted?.().catch(() => false); if (!gone) { drawTop(); drawList(); } }
+  async function refresh() {
+    saved = await manifest(); elsewhere = run ? new Set() : await saving(); sums.clear(); clearTimeout(look); if (elsewhere.size && !gone) look = setTimeout(async () => { await refresh(); if (!gone && !run && !elsewhere.size) drawForm(); }, 3000);
+    room = await navigator.storage?.estimate?.().catch(() => null) || null; if (room) room.safe = await navigator.storage.persisted?.().catch(() => false); if (!gone) { drawTop(); drawList(); }
+  }
 
   // ---------- Status ----------
   function drawTop() {
@@ -211,7 +252,8 @@ export async function show(root, params) {
         h('p', { class: 'dim' }, 'Searches of the archives need a connection. Answers you have already loaded are kept for a while.')));
   }
   async function flip(on) {
-    await workOffline(on); if (gone) return;
+    try { await workOffline(on); } catch (e) { if (gone) return; drawTop(); document.getElementById('offsw')?.after(h('span', { class: 'warn', role: 'alert' }, `This browser did not store the change: ${plain(e)}`)); return; }
+    if (gone) return;
     // The viewer remembers for as long as the page is open that its registry could not be reached, so start fresh.
     if (!on) return location.reload();
     net = await connection(); await refresh(); if (!gone) drawForm();
@@ -279,7 +321,7 @@ export async function show(root, params) {
   }
 
   // ---------- Saving, with progress ----------
-  const WORD = { wait: 'Waiting', saving: 'Saving', saved: 'Saved', part: 'Partly saved', none: 'No data here', silent: 'No answer', full: 'No room', stopped: 'Stopped' };
+  const WORD = { wait: 'Waiting', saving: 'Saving', saved: 'Saved', part: 'Partly saved', none: 'No data here', silent: 'No answer', full: 'No room', stopped: 'Stopped', failed: 'Not saved' };
   async function start(jobs) {
     if (run || !jobs.length) return;
     const ctl = new AbortController(), mine = run = { ctl, held: null, open: null, jobs: jobs.map((j) => ({ ...j, state: 'wait', message: '', done: 0, total: 0, bytes: 0 })) };
@@ -291,9 +333,9 @@ export async function show(root, params) {
         if (ctl.signal.aborted) { j.state = 'stopped'; j.message = 'Not started.'; ui.draw(); continue; }
         j.state = 'saving'; ui.draw();
         try {
-          const r = await saveMap(j.id, { overview: j.overview, low: known(j.id)?.low, area: j.area, label: { ...named(j.id), kind: known(j.id)?.kind || entry(j.id)?.kind || 'radio' } }, { signal: ctl.signal, gate: async () => { if (mine.held) await mine.held; }, progress: (done, total, bytes) => { Object.assign(j, { done, total, bytes }); ui.soon(); } });
+          const r = await saveMap(j.id, { overview: j.overview, low: known(j.id)?.low, cap: known(j.id)?.cap, area: j.area, label: { ...named(j.id), kind: known(j.id)?.kind || entry(j.id)?.kind || 'radio', sky: known(j.id)?.sky ?? entry(j.id)?.sky } }, { signal: ctl.signal, gate: async () => { if (mine.held) await mine.held; }, progress: (done, total, bytes) => { Object.assign(j, { done, total, bytes }); ui.soon(); } });
           Object.assign(j, r); if (r.state === 'full') { mine.full = true; ctl.abort(); }
-        } catch (e) { j.state = ctl.signal.aborted ? 'stopped' : e.state || 'silent'; j.message = ctl.signal.aborted ? 'Nothing had arrived yet.' : e.state ? e.message : `Could not be saved: ${e.message}.`; if (!e.state && !ctl.signal.aborted) console.error(e); }
+        } catch (e) { j.state = ctl.signal.aborted ? 'stopped' : e.state || 'failed'; j.message = ctl.signal.aborted ? 'Nothing had arrived yet.' : e.state ? e.message : `This browser could not store it: ${plain(e)}`; if (!e.state && !ctl.signal.aborted) console.error(e); }
         ui.draw();
       }
     };
@@ -317,7 +359,7 @@ export async function show(root, params) {
     const kept = h('p', { class: 'dim' }, 'Stay on this page while maps are being saved. If you leave, what has arrived is kept and you can finish later.');
     fill(work, h('div', { class: 'offcard' }, h('h3', null, 'Saving'), line, bar, acts, h('ul', { class: 'offjobs' }, rows.map((x) => x.el)), kept)); draw();
     return { draw, soon() { if (!bell) bell = setTimeout(() => { bell = 0; if (run === r) draw(); }, 200); }, finish() {
-      clearTimeout(bell); r.held = null; draw(); const took = Math.max(1, Math.round((Date.now() - began) / 1000)), good = r.jobs.filter((j) => j.state === 'saved').length, bad = r.jobs.filter((j) => ['part', 'silent', 'stopped', 'full'].includes(j.state)), bytes = r.jobs.reduce((a, j) => a + (j.bytes || 0), 0);
+      clearTimeout(bell); r.held = null; draw(); const took = Math.max(1, Math.round((Date.now() - began) / 1000)), good = r.jobs.filter((j) => j.state === 'saved').length, bad = r.jobs.filter((j) => ['part', 'silent', 'stopped', 'full', 'failed'].includes(j.state)), bytes = r.jobs.reduce((a, j) => a + (j.bytes || 0), 0);
       line.textContent = `${n(good)} of ${n(r.jobs.length)} ${r.jobs.length === 1 ? 'map' : 'maps'} saved, ${megabytes(bytes)} in ${took === 1 ? '1 second' : `${n(took)} seconds`}.${r.full ? ' The browser ran out of room. Remove a saved map, then try the rest again.' : ''}`;
       kept.remove(); bar.remove(); fill(acts, bad.length > 0 && h('button', { class: 'btn', onclick: () => start(bad.map(({ id, overview, area }) => ({ id, overview, area }))) }, bad.length === 1 ? 'Try the unfinished map again' : `Try the ${n(bad.length)} unfinished maps again`), h('button', { class: 'btn', onclick: () => fill(work) }, 'Close'));
     } };
@@ -328,14 +370,16 @@ export async function show(root, params) {
   function drawList() {
     const order = KINDS.map(([k]) => k), ids = Object.keys(saved.maps).sort((a, b) => order.indexOf(saved.maps[a].kind) - order.indexOf(saved.maps[b].kind) || saved.maps[a].name.localeCompare(saved.maps[b].name));
     if (!ids.length) return fill(list, h('p', { class: 'dim' }, net?.offline ? 'No maps are saved in this browser, and there is no connection to save any now. When you have one, come back here first.' : 'No maps are saved yet. Pick a place and tick some maps to start.'));
-    const busy = Boolean(run), line = (id, x, a, whole) => h('li', null, h('span', null, whole ? 'Whole sky, low detail' : a.radius >= WHOLE ? 'Whole sky, all detail' : `${a.name}, ${wide(a)}`, h('small', null, [megabytes(a.bytes || 0), day(a.at), a.partial ? 'only partly saved' : !whole && x.order > a.depth && sharpness(x.order - a.depth)].filter(Boolean).join(', '))),
+    // Another tab can have started to save a map since this list was drawn.
+    const drop = async (id, part) => { const done = await forget(id, part); await refresh(); if (gone) return; drawForm(); if (!done) checked.textContent = `${saved.maps[id]?.name || 'That map'} is being saved in another tab. Cancel it there first, or wait until it has finished.`; };
+    const line = (id, x, a, whole, busy) => h('li', null, h('span', null, whole ? 'Whole sky, low detail' : a.radius >= WHOLE ? 'Whole sky, all detail' : `${a.name}, ${wide(a)}`, h('small', null, [megabytes(a.bytes || 0), day(a.at), a.partial ? (elsewhere.has(id) ? 'being saved in another tab' : 'only partly saved') : !whole && x.order > a.depth && sharpness(x.order - a.depth)].filter(Boolean).join(', '))),
       h('span', { class: 'row' }, a.partial && !busy && !net?.offline && h('button', { class: 'btn', onclick: () => start([whole ? { id, overview: true, area: null } : { id, overview: false, area: { ...a, detail: Math.max(0, x.order - a.want) } }]) }, 'Finish saving'),
         !a.partial && h('a', { class: 'btn', href: `#/sky?${new URLSearchParams(whole || a.radius >= WHOLE ? { t: 'Galactic Centre', ra: 266.4168, dec: -29.0078, fov: 60, s: id } : { t: a.name, ra: a.ra, dec: a.dec, fov: +Math.min(60, a.radius * 2).toFixed(3), s: id })}`, 'aria-label': `Show ${x.name} at ${whole ? 'the whole sky' : a.name}` }, 'Show'),
-        h('button', { class: 'btn', disabled: busy, 'aria-label': `Remove ${whole ? 'the overview' : a.name} from ${x.name}`, onclick: async () => { await forget(id, whole ? 'overview' : a); await refresh(); drawForm(); } }, 'Remove')));
-    fill(list, ids.map((id) => { const x = saved.maps[id]; return h('article', { class: 'offmap' }, h('div', { class: 'split' }, h('h3', null, swatch(x.kind), x.name, h('small', null, [x.agency, x.range].filter(Boolean).join(', '))), h('span', { class: 'row' }, h('span', { class: 'num' }, megabytes(x.bytes || 0)), h('button', { class: 'btn', disabled: busy, 'aria-label': `Remove ${x.name} and all its places`, onclick: async () => { await forget(id); await refresh(); drawForm(); } }, 'Remove map'))),
+        h('button', { class: 'btn', disabled: busy, 'aria-label': `Remove ${whole ? 'the overview' : a.name} from ${x.name}`, onclick: () => drop(id, whole ? 'overview' : a) }, 'Remove')));
+    const active = Boolean(run); fill(list, ids.map((id) => { const x = saved.maps[id], busy = active || elsewhere.has(id); return h('article', { class: 'offmap' }, h('div', { class: 'split' }, h('h3', null, swatch(x.kind), x.name, h('small', null, [x.agency, x.range].filter(Boolean).join(', '))), h('span', { class: 'row' }, h('span', { class: 'num' }, megabytes(x.bytes || 0)), h('button', { class: 'btn', disabled: busy, 'aria-label': `Remove ${x.name} and all its places`, onclick: () => drop(id, null) }, 'Remove map'))),
       newer.has(id) && h('p', { class: 'warn' }, `The archive has published a newer version, dated ${day(newer.get(id))}. `, h('button', { class: 'btn', disabled: busy, onclick: () => { newer.delete(id); start([...x.areas.map((a, i) => ({ id, overview: i === 0 && Boolean(x.overview), area: { ...a, detail: Math.max(0, x.order - a.want) } })), ...(x.areas.length ? [] : [{ id, overview: true, area: null }])]); } }, 'Save it again')),
-      h('ul', null, x.overview && line(id, x, x.overview, true), x.areas.map((a) => line(id, x, a, false)))); }),
-    h('div', { class: 'row' }, h('button', { class: 'btn', disabled: busy || net?.offline, onclick: versions }, 'Check for newer versions'), ids.length > 1 && h('button', { class: 'btn', disabled: busy, onclick: (e) => sure(e.target, 'Remove everything', async () => { for (const id of ids) await forget(id); await refresh(); drawForm(); }) }, 'Remove all maps')), checked);
+      h('ul', null, x.overview && line(id, x, x.overview, true, busy), x.areas.map((a) => line(id, x, a, false, busy)))); }),
+    h('div', { class: 'row' }, h('button', { class: 'btn', disabled: active || net?.offline, onclick: versions }, 'Check for newer versions'), ids.length > 1 && h('button', { class: 'btn', disabled: active || elsewhere.size > 0, onclick: (e) => sure(e.target, 'Remove everything', async () => { for (const id of ids) await forget(id); await refresh(); drawForm(); }) }, 'Remove all maps')), checked);
   }
   const checked = h('p', { class: 'dim', role: 'status' });
   /** A second press confirms. */
@@ -369,9 +413,10 @@ export async function show(root, params) {
     for (const t of maps.filter((x) => !x.mean.length)) api('mapstatus', { id: t.id }).then((d) => { t.open = d.ok; if (!gone && d.ok && !run) drawForm(); }).catch(() => { /* it stays unavailable */ });
   }
   update(params || new URLSearchParams());
+  await recount().catch((e) => console.warn('Saved maps could not be counted:', e.message));
   await refresh(); begin();
   connection().then((c) => { net = c; if (!gone) { drawTop(); drawList(); if (maps) { drawForm(); if (!c.offline && !here) cover(); } } });
   const check = () => connection().then((c) => { net = c; if (!gone && !run) { drawTop(); drawList(); drawForm(); if (!c.offline) cover(); } });
   addEventListener('online', check); addEventListener('offline', check);
-  return { update, leave() { gone = true; run?.ctl.abort(); run?.open?.(); coverCtl?.abort(); clearTimeout(due); removeEventListener('online', check); removeEventListener('offline', check); } };
+  return { update, leave() { gone = true; clearTimeout(look); run?.ctl.abort(); run?.open?.(); coverCtl?.abort(); clearTimeout(due); removeEventListener('online', check); removeEventListener('offline', check); } };
 }

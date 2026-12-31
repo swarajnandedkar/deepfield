@@ -64,3 +64,32 @@ export function tileIn(p, ra, dec, radius, order, frame = 'equatorial') { if (ra
 export const tileCount = (radius, order) => { const all = 12 * 4 ** order; return radius >= 180 ? all : Math.min(all, Math.ceil(all * (1 - Math.cos(Math.min(Math.PI, radius * D + 0.75 * Math.sqrt(4 * Math.PI / all)))) / 2)); };
 /** Where a tile lives under a map's address: Norder3/Dir0/Npix412.png */
 export const tilePath = (order, pix, ext) => `Norder${order}/Dir${Math.floor(pix / 10000) * 10000}/Npix${pix}.${ext}`;
+
+// ---------- Which part of the sky a map covers ----------
+/**
+ * Reads a map's Moc.fits, its own statement of what it covers: a table of pixels of many sizes, each stored as 4^(order + 1) + pixel number.
+ * Returns { gal, orders, cells }, or null when it is not a file of that kind.
+ */
+export function readMoc(buf) {
+  const d = new DataView(buf), head = {}; let at = 0;
+  for (let part = 0; part < 2; part++) for (let end = false; !end; at += 2880) {   // an empty first part, then the table's own header, in blocks of 36 lines of 80 letters
+    if (at + 2880 > buf.byteLength) return null;
+    const block = new TextDecoder('ascii').decode(new Uint8Array(buf, at, 2880));
+    for (let i = 0; i < 36 && !end; i++) { const line = block.slice(i * 80, i * 80 + 80), k = line.slice(0, 8).trim(); if (k === 'END') end = true; else if (part && line[8] === '=') head[k] = line.slice(10).split('/')[0].replace(/'/g, '').trim(); }
+  }
+  const size = { '1J': 4, J: 4, '1K': 8, K: 8 }[head.TFORM1], count = +head.NAXIS2; if (!size || head.ORDERING !== 'NUNIQ' || +head.NAXIS1 !== size || !(at + count * size <= buf.byteLength)) return null;
+  const cells = new Set(), orders = new Set();
+  for (let i = 0; i < count; i++) { const v = size === 4 ? d.getInt32(at + i * 4) : Number(d.getBigInt64(at + i * 8)); if (v >= 4) { cells.add(v); orders.add(Math.floor(Math.log2(v) / 2) - 1); } }
+  return { gal: head.COORDSYS === 'G', orders: [...orders].sort((a, b) => a - b), cells };
+}
+/** Does a map cover any of a circle on the sky? ra, dec and radius in ICRS degrees. Looks at the centre and at two rings of eight points. */
+export function covers(moc, ra, dec, radius = 0) {
+  const inside = (r, d) => { const [lon, lat] = own(r, d, moc.gal ? 'galactic' : 'equatorial'); return moc.orders.some((o) => moc.cells.has(4 ** (o + 1) + pixelAt(o, lon, lat))); };
+  if (inside(ra, dec)) return true;
+  const s = Math.sin(dec * D), c = Math.cos(dec * D);
+  if (radius > 0) for (const r of [radius / 2, radius]) for (let k = 0; k < 8; k++) {
+    const a = k * 45 * D, sr = Math.sin(r * D), cr = Math.cos(r * D), s2 = Math.max(-1, Math.min(1, s * cr + c * sr * Math.cos(a)));
+    if (inside(ra + Math.atan2(Math.sin(a) * sr * c, cr - s * s2) / D, Math.asin(s2) / D)) return true;
+  }
+  return false;
+}

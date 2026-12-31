@@ -1,6 +1,6 @@
 // Service worker: lets Deepfield open, and show saved sky maps, without a connection.
 //   App files      network first. The saved copy steps in when the network fails or takes over 3 seconds, or when "Work offline" is on.
-//   /api/ answers  network first. The last good answer steps in when there is no connection.
+//   /api/ answers  network first. The last good answer steps in when there is no connection, and the page is told how old it is.
 //   Saved maps     kept under made-up paths on this origin, /_maps/<map ID>/<file>, so that every mirror of a map finds the same copy.
 // The page saves maps (public/js/offline.js); this file only reads them. With nothing saved and a working connection it stays out of the way.
 
@@ -19,7 +19,7 @@ const FILES = [
 const WARM = ['/api/archives', '/api/offlinemaps'];
 
 const SHELL = 'deepfield-shell-v1', API = 'deepfield-api-v1', MAPS = 'deepfield-maps-v1', MAP = 'deepfield-map-v1:', LIST = '/_maps/manifest.json';
-const PATIENCE = 3000, KEEP = 300, KEEP_BYTES = 60e6, BIG = 8e6;   // milliseconds; how many /api/ answers to keep, how much room they may take, and the largest one kept
+const PATIENCE = 3000, LONGEST = 20000, KEEP = 300, KEEP_BYTES = 60e6, BIG = 8e6;   // milliseconds; how many /api/ answers to keep, how much room they may take, and the largest one kept
 const LOGGER = 'https://alasky.unistra.fr/cgi/AladinLiteLogger/';   // the viewer reports each start here, with the page's address and the position looked at
 const REGISTRY = ['https://alasky.cds.unistra.fr/MocServer/query', 'https://alaskybis.cds.unistra.fr/MocServer/query'];
 const LOOSE = { ignoreVary: true };
@@ -30,7 +30,7 @@ const NOTHING = { offline: false, maps: {} };
 let now = null, reading = null;
 const load = () => (reading ||= caches.open(MAPS).then((c) => c.match(LIST)).then((r) => (r ? r.json() : NOTHING)).catch(() => NOTHING).then((s) => (now = s)));
 load();
-// Set when this app's own address last failed or was too slow, so that one page load takes all its files from the same place.
+// How this app's own address did when it was last asked: null when it answered.
 let away = null;   // { at, why: 'failed' | 'slow' }
 
 self.addEventListener('install', (e) => e.waitUntil(saveShell().then(() => self.skipWaiting())));
@@ -50,48 +50,83 @@ self.addEventListener('message', (e) => {
 });
 
 // ---------- App files ----------
-/** Fetch every file, then store them together, so that the saved copy is never half one version and half another. */
+/** Fetch every file to its last byte, then store them together, so that the saved copy is never half one version and half another. */
 async function saveShell() {
-  const got = await Promise.all(FILES.map(async (f) => { const r = await fetch(f, { cache: 'no-cache' }); if (!r.ok) throw new Error(`${f} answered with HTTP ${r.status}`); return [f, r]; }));
-  const c = await caches.open(SHELL); await Promise.all(got.map(([f, r]) => c.put(f, r)));
+  const got = await Promise.all(FILES.map(async (f) => { const r = await fetch(f, { cache: 'no-cache', signal: AbortSignal.timeout(60000) }); if (!r.ok) throw new Error(`${f} answered with HTTP ${r.status}`); return [f, stored(await r.arrayBuffer(), r)]; }));
+  storing = caches.open(SHELL).then((c) => Promise.all(got.map(([f, r]) => c.put(f, r)))).then(() => null, (x) => x); const bad = await storing; storing = null; if (bad) throw bad;
+  for (const p of pages.values()) p.fresh = false;   // whatever newer files those pages have, the saved copy now has them too
 }
-let renewing = null;
-/** Keep the newest copy of a file. If one has changed the app was updated, so fetch the rest again as well. */
-async function renew(path, fresh, old) {
-  const tag = (r) => r?.headers.get('etag'); if (tag(fresh) && tag(fresh) === tag(old)) return;
-  const c = await caches.open(SHELL), body = await fresh.arrayBuffer();
-  if (old) { const a = new Uint8Array(body), b = new Uint8Array(await old.arrayBuffer()); if (a.length === b.length && a.every((x, i) => x === b[i])) return; }
-  await c.put(path, new Response(body, { headers: fresh.headers }));
-  if (old) await (renewing ||= saveShell().catch(() => { /* the next page load tries again */ }).finally(() => { renewing = null; }));
+let renewing = null, storing = null;   // storing: set, and waited for, in the moment in which the files are being replaced
+const stored = (body, r) => { const headers = new Headers(r.headers); for (const k of ['content-encoding', 'content-length']) headers.delete(k); return new Response(body, { headers }); };
+/** Is this newer than the saved copy? If so the app was updated, so save all of it again. If that fails, the old copy stays, whole, and the next page load tries again. */
+async function renew(path, now) {
+  const body = await now.arrayBuffer(), c = await caches.open(SHELL), old = await c.match(path, LOOSE), tag = (r) => r.headers.get('etag');
+  if (!old) { await c.put(path, stored(body, now)); return false; }
+  if (tag(now) && tag(now) === tag(old)) return false;
+  const a = new Uint8Array(body), b = new Uint8Array(await old.arrayBuffer()); if (a.length === b.length && a.every((x, i) => x === b[i])) return false;
+  renewing ||= saveShell().catch(() => { /* the next page load tries again */ }).finally(() => { renewing = null; }); return true;
+}
+
+// An old module may lack what a newer one asks of it, and then the page stays blank. So the files of one page must all be new or all be old.
+// saved: they come from the saved copy. fresh: one was newer than the saved copy. patched: a saved file stood in for one that did not arrive.
+const pages = new Map();   // by browser tab and page load
+function pageOf(id) {
+  // The worker forgets when it is stopped, so a page it does not know is judged by how the app's address did a moment ago.
+  if (!pages.has(id)) pages.set(id, { saved: Boolean(away && Date.now() - away.at < 30000), fresh: false, patched: false }); if (pages.size > 60) pages.delete(pages.keys().next().value);
+  return pages.get(id);
+}
+/** A page that ended up with both newer and saved files is opened again, this time wholly from the saved copy. */
+async function untangle(page, id) {
+  if (!page.fresh || !page.patched || page.again) return; page.again = true;
+  await storing; const c = await self.clients.get(id); await c?.navigate?.(`/?saved${new URL(c.url).hash}`);
 }
 async function appFile(e, path) {
-  const s = await load(), old = await (await caches.open(SHELL)).match(path, LOOSE), page = e.request.mode === 'navigate';
-  if (s.offline && old) return old;
-  // Once a page has opened from the saved copy, its other files should come from there too, without waiting 3 seconds for each.
-  if (old && !page && away && Date.now() - away.at < 30000) return old;
-  const ask = fetch(e.request).then((r) => { if (r.ok && r.type === 'basic' && !r.redirected) e.waitUntil(renew(path, r.clone(), old?.clone())); return r; });
+  const s = await load(); await storing;
+  const nav = e.request.mode === 'navigate', id = nav ? e.resultingClientId : e.clientId, page = nav ? { saved: false, fresh: false, patched: false } : pageOf(id), old = await (await caches.open(SHELL)).match(path, LOOSE);
+  if (nav && id) pages.set(id, page);
+  if (old && nav && new URL(e.request.url).search === '?saved') page.saved = true;
+  if (old && (s.offline || page.saved)) { page.saved = true; return old; }
+  let waiting = true;
+  const mix = (what) => { page[what] = true; return untangle(page, id).catch(() => { /* the person can still reload */ }); };
+  const ask = fetch(e.request).then((r) => {
+    const used = waiting && r.status < 500;
+    if (r.ok && r.type === 'basic' && !r.redirected) e.waitUntil(renew(path, r.clone()).then((newer) => newer && Promise.all([used && mix('fresh'), renewing])).catch(() => { /* no room to save it: the page has it all the same */ }));
+    return r;
+  });
   if (!old) return ask;
-  let bell; const late = new Promise((ok) => { bell = setTimeout(ok, PATIENCE, 'slow'); }), r = await Promise.race([ask, late]).catch(() => 'failed'); clearTimeout(bell);
-  if (typeof r !== 'string' && r.status < 500) { if (page) away = null; return r; }
-  e.waitUntil(ask.catch(() => { /* already answered from the saved copy */ }));
+  // Three seconds is long enough, unless this page already has newer files: then the rest must be new as well, and are worth a longer wait.
+  let bell; const late = new Promise((ok) => { bell = setTimeout(() => { if (page.fresh) bell = setTimeout(ok, LONGEST - PATIENCE, 'slow'); else ok('slow'); }, PATIENCE); }), r = await Promise.race([ask, late]).catch(() => 'failed'); clearTimeout(bell);
+  if (typeof r !== 'string' && r.status < 500) { away = null; return r; }
+  waiting = false; e.waitUntil(ask.catch(() => { /* already answered from the saved copy */ }));
   away = { at: Date.now(), why: r === 'slow' ? 'slow' : 'failed' };
+  if (!page.fresh) page.saved = true;   // the rest of this page comes from the saved copy too, without another wait
+  if (!nav) e.waitUntil(mix('patched'));
   return old;
 }
 
 // ---------- Answers from the app's own server ----------
 // The app's api() helper shows the error text of a failed call, so these sentences are what people read.
 const refuse = (error) => new Response(JSON.stringify({ error }), { status: 503, headers: { 'content-type': 'application/json; charset=utf-8', 'x-deepfield-offline': '1' } });
+/** Tell the page where an answer came from, so that it can say how old it is (public/js/offline-boot.js). saved: when it was stored, or null if it is new. */
+async function report(e, key, saved) {
+  const c = await self.clients.get(e.clientId), all = c?.type === 'window' ? [c] : await self.clients.matchAll({ type: 'window' });   // a page's own worker can ask as well
+  for (const x of all) x.postMessage({ type: 'answer', key, saved: saved && !WARM.includes(key) ? saved : null, away: away?.why || null });
+}
 async function answer(e, url) {
-  const s = await load(), key = url.pathname + url.search, last = async () => (await caches.open(API)).match(key, LOOSE);
+  const s = await load(), key = url.pathname + url.search, tell = (saved) => e.waitUntil(report(e, key, saved).catch(() => { /* the page has gone */ }));
+  const last = async () => { const r = await (await caches.open(API)).match(key, LOOSE); tell(r?.headers.get('x-deepfield-saved') || null); return r; };
   if (s.offline) return (await last()) || refuse('“Work offline” is on, and this was not loaded before');
   let r;
   try { r = await fetch(e.request); } catch (x) {
     if (x.name === 'AbortError') throw x;   // the page changed its mind
+    away = { at: Date.now(), why: 'failed' };
     return (await last()) || refuse(navigator.onLine === false ? 'You are offline, and this was not loaded before' : 'Deepfield’s own server cannot be reached, and this was not loaded before');
   }
-  if (r.ok) { if (lasting(r)) e.waitUntil(keep(key, r.clone())); return r; }
+  away = null;
   // On someone's own computer the server answers without the internet, but it cannot reach the archives behind it.
-  return (r.status >= 500 && navigator.onLine === false && await last()) || r;
+  if (r.status >= 500 && navigator.onLine === false) return (await last()) || r;
+  if (r.ok && lasting(r)) e.waitUntil(keep(key, r.clone()));
+  tell(null); return r;
 }
 /** Live answers (health checks, which antenna is talking to which craft) say so in cache-control. An old one would mislead, so it is not kept. */
 const lasting = (r) => { const c = r.headers.get('cache-control') || '', age = c.match(/max-age=(\d+)/); return !/no-store/.test(c) && (!age || +age[1] >= 60); };

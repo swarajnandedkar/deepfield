@@ -1,15 +1,25 @@
 // The small part of offline support that every page loads: it registers the service worker, keeps the list of saved maps,
-// and works out whether there is a connection. Saving maps and the Offline page are in offline.js, loaded only when needed.
-import { h } from './dom.js';
+// works out whether there is a connection, and says so when a page shows answers that were saved earlier. Saving maps and the Offline page
+// are in offline.js, loaded only when needed.
+import { h, fill } from './dom.js';
 import { separation } from './astro.js';
+import { readMoc, covers } from './healpix.js';
 
-const MAPS = 'deepfield-maps-v1', LIST = '/_maps/manifest.json';
+const MAP = 'deepfield-map-v1:', MAPS = 'deepfield-maps-v1', LIST = '/_maps/manifest.json';
 const NOTHING = () => ({ version: 1, offline: false, maps: {} });
 /** Browsers allow saved files and service workers only on https addresses and on this computer itself. */
 export const possible = () => 'caches' in globalThis && 'serviceWorker' in navigator;
+const register = () => navigator.serviceWorker.register('/sw.js');
+/** Some private windows have both but refuse to use them, which only trying can tell. */
+export async function works() {
+  if (!possible()) return false;
+  try { await caches.open(MAPS); } catch { return false; }
+  return register().then(() => true, (e) => !['SecurityError', 'NotSupportedError'].includes(e.name));   // any other failure is the network's, and passes
+}
 
 // ---------- The list of saved maps ----------
-// { offline, maps: { <map ID>: { name, agency, range, kind, frame, width, order, min, bases, ext, release, bytes, files, overview, areas } } }
+// { offline, maps: { <map ID>: { name, agency, range, kind, sky, frame, width, order, min, bases, ext, release, bytes, files, overview, areas } } }
+// sky: the share of the sky the map covers.
 // overview: { depth, want, bytes, at, partial } for the whole sky at low detail, or null. areas: [{ name, ra, dec, radius, depth, want, asked, bytes, at, partial }],
 // where depth is the finest order held in full, want the one to reach, and asked the one asked for before the limits on size were applied.
 export async function manifest() {
@@ -60,19 +70,66 @@ export function heldAt(map, ra, dec) {
   if (here) return { level: 'area', depth: here.depth, area: here };
   return map?.overview ? { level: 'overview', depth: map.overview.depth } : { level: null, depth: -1 };
 }
-/** The saved map to show first at a position: the one held in most detail there. */
-export const bestAt = (maps, ra, dec) => Object.entries(maps).map(([id, x]) => ({ id, ...heldAt(x, ra, dec) })).sort((a, b) => (b.level === 'area') - (a.level === 'area') || b.depth - a.depth)[0] || null;
+const moc = new Map();   // map ID -> what the map covers, read once
+/** Does a saved map have anything within a circle on the sky? false only when its own coverage file says no; null when that is not known. */
+export async function covered(id, ra, dec, radius = 0) {
+  if (!moc.has(id)) try { const r = await (await caches.open(MAP + id)).match(`/_maps/${id}/Moc.fits`), m = r && readMoc(await r.arrayBuffer()); if (m) moc.set(id, m); } catch { /* not known */ }
+  const m = moc.get(id); return m ? covers(m, ra, dec, radius) : null;
+}
+/**
+ * Saved maps in the order to try them at a position: the kind of light that was asked for first, then maps of most of the sky before maps
+ * of small patches, which look black in between, then those saved in detail there, and only then the sharpest.
+ */
+export function ranked(maps, ra, dec, kind = null) {
+  const list = Object.entries(maps).map(([id, x]) => { const at = heldAt(x, ra, dec); return { id, ...at, marks: [at.level !== null, Boolean(kind) && x.kind === kind, (x.sky ?? 1) >= 0.2, at.level === 'area', at.depth] }; });
+  return list.sort((a, b) => b.marks.reduce((d, m, i) => d || m - a.marks[i], 0));
+}
+/** The saved map to show at a position when the one asked for is not saved: the first of those that covers the place. */
+export async function bestAt(maps, ra, dec, kind = null) {
+  const list = ranked(maps, ra, dec, kind); for (const x of list) if (x.level && await covered(x.id, ra, dec) !== false) return x;
+  return list[0] || null;
+}
 
-/** Show in the header, on every page, that answers come from saved copies. fresh: the page has just opened, so how it was answered still counts. */
-async function badge(fresh = false) {
-  const why = (await manifest()).offline ? 'switch' : navigator.onLine === false ? 'device' : fresh && (await tell('state', 800))?.away === 'failed' ? 'server' : null;
-  document.getElementById('offnow')?.remove(); if (why) document.querySelector('.bar')?.append(h('a', { id: 'offnow', class: 'offnow', href: '#/offline' }, why === 'switch' ? 'Working offline' : 'No connection'));
+// ---------- Saying so, on every page ----------
+let server = null;   // how this app's own address did when last asked: null, 'failed' or 'slow'
+const older = new Map();   // address of an answer on this page -> when it was saved
+const pageName = () => location.hash.replace(/^#\/?/, '').split('?')[0];
+/** The sentence for a page that shows old answers. dates: when they were saved. */
+export function aged(dates, why) {
+  if (!dates.length) return null;
+  const [first, last] = [dates[0], dates.at(-1)].map((d) => new Date(d).toLocaleString('en', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }));
+  const what = first === last ? `What you see here was saved on ${first}` : `Some of what you see here was saved earlier, the oldest part on ${first}`;
+  return why ? `${why === 'switch' ? '“Work offline” is on.' : why === 'server' ? 'Deepfield’s server cannot be reached.' : 'No connection.'} ${what}, so it may be out of date.` : `The connection is back. ${what}.`;
+}
+let drawing = 0;
+/** Show in the header that answers come from saved copies, and under it how old the ones on this page are. */
+async function badge() {
+  const mine = ++drawing, why = (await manifest()).offline ? 'switch' : navigator.onLine === false ? 'device' : server === 'failed' ? 'server' : null; if (mine !== drawing) return;
+  const bar = document.querySelector('.bar'), text = why === 'switch' ? 'Working offline' : 'No connection', now = document.getElementById('offnow');
+  if (!why) now?.remove(); else if (now?.textContent !== text) { now?.remove(); bar?.append(h('a', { id: 'offnow', class: 'offnow', href: '#/offline' }, text)); }
+  // Made once and then only filled, so that screen readers hear each new sentence.
+  let strip = document.getElementById('offold'); if (!strip && bar) bar.after(strip = h('p', { id: 'offold', class: 'offold', role: 'status' }));
+  const say = aged([...older.values()].sort(), why) || ''; if (!strip || strip.dataset.say === say) return; strip.dataset.say = say;
+  fill(strip, say && h('span', null, say), say && !why && h('button', { onclick: () => location.reload() }, 'Load the latest'));
+}
+let soon = 0;
+/** The worker reports every answer it hands to this page. */
+function heard({ data }) {
+  if (data?.type !== 'answer') return;
+  if (data.saved) older.set(data.key, data.saved); else older.delete(data.key);
+  server = data.away; clearTimeout(soon); soon = setTimeout(badge, 60);
 }
 // Runs once when the app starts. The app works without any of this.
 export function boot() {
   if (!possible()) return;
+  // The worker opens the page at this address when newer and saved files had got mixed (see /sw.js). Nobody needs to see it.
+  if (location.search === '?saved') history.replaceState(history.state, '', `/${location.hash}`);
   // Saving the app's files (about 4 MB) can wait until the page itself has what it needs.
-  const start = () => navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('Offline support did not start:', e.message));
+  const start = () => register().catch((e) => console.warn('Offline support did not start:', e.message));
   if (document.readyState === 'complete') setTimeout(start, 1500); else addEventListener('load', () => setTimeout(start, 1500), { once: true });
-  badge(true); addEventListener('online', () => badge()); addEventListener('offline', () => badge());
+  let page = pageName(); navigator.serviceWorker.addEventListener('message', heard);
+  // Another page brings its own answers. The Sky page asks anew at every place.
+  addEventListener('hashchange', () => { const next = pageName(); if (next !== page || /^(sky)?$/.test(next)) older.clear(); page = next; badge(); });
+  addEventListener('online', badge); addEventListener('offline', badge);
+  tell('state', 800).then((s) => { server ??= s?.away || null; badge(); });
 }
