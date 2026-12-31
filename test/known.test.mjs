@@ -5,7 +5,7 @@ import { deflateRawSync } from 'node:zlib';
 import { moment, propagate, closest, reach, couldArrive, simbadKind, tidyName, readSimbad, readGaia, readVsx, readNed, readBts, readFink, readGalaxies, depthIn, parseTns, tnsNear, unzipFirst, tnsMarker, snName, readSkybot, readJpl, jplName, parallax, passing, readSnad, readPs1, readGaiaEpochs, readAlerts, readPlates, bestClass, bodies } from '../lib/known.mjs';
 import { handle } from '../lib/api.mjs';
 import { verdict, atSpot, timeOf, observerOf, span, snWords, tnsLink } from '../public/js/known.js';
-import { findPeriod, fold, tooBright, usualRange, newestAgainstUsual, changes, busiest } from '../public/js/variability.js';
+import { findPeriod, rhythm, fold, tooBright, usualRange, newestAgainstUsual, changes, busiest } from '../public/js/variability.js';
 import { summary, against, reportOrder, lasts, dateOf, placeOf, tints, REPORTS } from '../public/js/check.js';
 import { INK } from '../public/js/charts.js';
 
@@ -245,12 +245,13 @@ test('a star measured once a night at the same hour: the true period is given, w
   // Hours that hardly change make a wrong period, off by whole turns a day, fit nearly as well as the true one.
   for (const [P, spread] of [[0.54881, 0.02], [0.268038 / 2, 0.02], [0.72026, 0.02]]) {
     const t = []; while (t.length < 120) { const d = Math.floor(rnd() * 2000); if (d % 365 < 230) t.push(58200.3 + d + (rnd() - 0.5) * 2 * spread); } t.sort((a, b) => a - b);
-    const r = findPeriod([{ source: 'ZTF data release', band: 'r', points: t.map((x) => [x, 16 + 0.2 * Math.sin((2 * Math.PI * x) / P) + 0.03 * gauss(), 0.03]) }]), all = [r.period, ...r.rivals.map((q) => q.period)]; assert.ok(r.convincing, r.why); assert.ok(r.rivals.length > 0, 'partners are named'); assert.ok(all.some((p) => Math.abs(p / P - 1) < 1e-3), `${P}: ${all}`); for (const q of r.rivals) assert.match(against(q.period, r.period), /daily/);
+    const r = findPeriod([{ source: 'ZTF data release', band: 'r', points: t.map((x) => [x, 16 + 0.2 * Math.sin((2 * Math.PI * x) / P) + 0.03 * gauss(), 0.03]) }]), all = [r.period, ...r.rivals.map((q) => q.period)]; assert.ok(r.convincing, r.why); assert.ok(r.rivals.length > 0, 'partners are named'); assert.ok(all.some((p) => Math.abs(p / P - 1) < 1e-3), `${P}: ${all}`); for (const q of r.rivals) { assert.match(against(q.period, r.period), /daily/); assert.ok(q.r2 <= r.r2 + 1e-6, 'the one named first fits best'); }
   }
   // Measurements spread over the night leave no doubt.
   const free = findPeriod([{ source: 'ZTF data release', band: 'r', points: nights(150).map((x) => [x, 16 + 0.2 * Math.sin((2 * Math.PI * x) / 0.54881) + 0.03 * gauss(), 0.03]) }]); assert.ok(Math.abs(free.period / 0.54881 - 1) < 1e-4); assert.deepEqual(free.rivals, []);
   // A slow rise, seen once a night, must not pass for a period of one turn of the Earth.
-  const slow = findPeriod([{ source: 'ZTF data release', band: 'r', points: nights(120).map((x) => [x, 17 + (x - 59200) / 4000 + 0.3 * Math.exp(-((x - 59000) ** 2) / 90000) + 0.02 * gauss(), 0.02]) }]); assert.equal(slow.convincing, false);
+  for (let k = 0; k < 6; k++) { const T = []; while (T.length < 100) { const d = Math.floor(rnd() * 2000), y = d % 365.25; if (y < 230) T.push(58200.3 + d + ((115 - y) / 365.25) * 0.6 + (rnd() - 0.5) * 0.2); } T.sort((a, b) => a - b); const slow = findPeriod([{ source: 'ZTF data release', band: 'r', points: T.map((x) => [x, 17 + (x - 59200) / 4000 + 0.3 * Math.exp(-((x - 59000) ** 2) / 90000) + 0.02 * gauss(), 0.02]) }]); assert.equal(slow.convincing, false, String(slow.period)); }
+  for (const d of [1, 0.99727, 0.9969, 0.5, 0.49863, 1 / 3, 0.25, 365.25, 29.53]) assert.equal(rhythm(1 / d, 2000), true, String(d)); for (const d of [0.268038, 0.5566565, 0.95, 1.05, 3.7, 130]) assert.equal(rhythm(1 / d, 2000), false, String(d));
 });
 test('stars too bright for a camera are flagged', () => {
   const s = (source, band, ...m) => ({ source, band, points: m.map((v, i) => [i, v, 0.01]) });

@@ -93,7 +93,7 @@ function luck(pts, period, r2, k, trials) { let n = 0, from = -Infinity; for (co
 export function busiest(pts, span) { let best = [0, 0], a = 0; for (let b = 0; b < pts.length; b++) { while (pts[b][0] - pts[a][0] > span) a++; if (b - a > best[1] - best[0]) best = [a, b]; } return pts.slice(best[0], best[1] + 1); }
 const SIDEREAL = 1.0027379;   // turns of the Earth against the stars in one day
 /** Is this the rhythm of observing: nights by the Sun or by the stars, or a half, a third or a quarter of one, the Moon, the seasons? A slow drift, seen once a night, looks like a period of almost exactly a day. */
-const rhythm = (f, T) => { const slip = Math.max(0.004, 3 / T); return [1, 2, 3, 4].some((k) => f > k - slip && f < k * SIDEREAL + slip) || [29.53, 365.25].some((d) => Math.abs(1 / f / d - 1) < Math.max(0.003, d / T)); };
+export const rhythm = (f, T) => { const slip = Math.max(0.004, 3 / T); return [1, 2, 3, 4].some((k) => f > k - slip && f < k * SIDEREAL + slip) || [29.53, 365.25].some((d) => Math.abs(1 / f / d - 1) < Math.max(0.003, d / T)); };
 /**
  * The period that best explains a star's changes. series: one or more filters of the same star. Returns null for fewer than 20 usable points, otherwise
  * { period, digits, amplitude, r2, held, chance, n, days, cycles, convincing, why, epoch }: amplitude is the height of the fitted curve in magnitudes, r2 the share of
